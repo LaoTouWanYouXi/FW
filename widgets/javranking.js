@@ -558,7 +558,7 @@ var EXPLORE_FILTER_PARAMS = [
 WidgetMetadata = {
   id: "javranking.cc",
   title: "JavRanking",
-  version: "1.7.0",
+  version: "1.7.1",
   requiredVersion: "0.0.1",
   description:
     "权威榜单 / LTX 最强 AI 破解 / 片库探索题材(≥60部) / 神作 / 女优战力；列表阶段获取高清横图，详情复用图片；磁力在相似作品栏显示 LTX破解 标识，点击转存光鸭；详情点演员可看作品。",
@@ -2114,7 +2114,8 @@ function mapIndexVideo(v, extra) {
     coverUrl: covers.coverUrl || coverCand.backdrop || undefined,
     detailPoster: covers.detailPoster || coverCand.poster || undefined,
     backdropPath: covers.backdropPath || coverCand.backdrop || undefined,
-    previewUrl: videoId ? sitePreviewUrl(videoId) : undefined,
+    // 列表预览用封面图（站点列表图）；mp4 预览仅详情页使用
+    previewUrl: covers.coverUrl || coverCand.primary || coverCand.backdrop || undefined,
     __siteCover: siteCover,
   };
 }
