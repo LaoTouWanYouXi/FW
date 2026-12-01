@@ -558,7 +558,7 @@ var EXPLORE_FILTER_PARAMS = [
 WidgetMetadata = {
   id: "javranking.cc",
   title: "JavRanking",
-  version: "1.7.2",
+  version: "1.7.3",
   requiredVersion: "0.0.1",
   description:
     "权威榜单 / LTX 最强 AI 破解 / 片库探索题材(≥60部) / 神作 / 女优战力；列表阶段获取高清横图，详情复用图片；磁力在相似作品栏显示 LTX破解 标识，点击转存光鸭；详情点演员可看作品。",
@@ -2245,8 +2245,45 @@ function parsePowerSections(md) {
   });
 }
 
+/** Markdown/HTML 页面抓取缓存：避免短时间重复请求同一页面触发风控 */
+var PAGE_CACHE_PREFIX = "jvr_page_cache_v1_";
+var PAGE_CACHE_TTL_MS = 30 * 60 * 1000;
+var PAGE_MEMORY_CACHE = {};
+
+function readPageCache(key) {
+  var mem = PAGE_MEMORY_CACHE[key];
+  if (mem && Date.now() - mem.ts < PAGE_CACHE_TTL_MS) return mem.text;
+  try {
+    var entry = Widget.storage.get(PAGE_CACHE_PREFIX + key);
+    if (typeof entry === "string") {
+      var sep = entry.indexOf("|");
+      var ts = Number(entry.slice(0, sep));
+      var text = entry.slice(sep + 1);
+      if (ts > 0 && Date.now() - ts < PAGE_CACHE_TTL_MS && text) {
+        PAGE_MEMORY_CACHE[key] = { ts: ts, text: text };
+        return text;
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+
+function writePageCache(key, text) {
+  PAGE_MEMORY_CACHE[key] = { ts: Date.now(), text: text };
+  try {
+    Widget.storage.set(PAGE_CACHE_PREFIX + key, Date.now() + "|" + text);
+  } catch (e) {}
+}
+
+function pageCacheKey(locale, pathName) {
+  return locale + "/" + String(pathName || "").replace(/^\/|\.md$|\/$/g, "");
+}
+
 async function fetchMarkdown(pathName, params) {
   var locale = localeOf(params);
+  var cacheKey = pageCacheKey(locale, pathName);
+  var cached = readPageCache(cacheKey);
+  if (cached) return cached;
   var url = SITE_ORIGIN + "/" + locale + "/" + String(pathName || "").replace(/^\//, "");
   if (!/\.md$/i.test(url)) url += ".md";
   var data = await httpGet(url, { Accept: "text/markdown,text/plain,*/*" });
@@ -2254,14 +2291,20 @@ async function fetchMarkdown(pathName, params) {
   if (!text || /Just a moment|cf-browser-verification/i.test(text.slice(0, 500))) {
     throw new Error("获取 Markdown 失败: " + url);
   }
+  writePageCache(cacheKey, text);
   return text;
 }
 
 async function fetchHtmlPage(pathName, params) {
   var locale = localeOf(params);
+  var cacheKey = pageCacheKey(locale, pathName);
+  var cached = readPageCache(cacheKey);
+  if (cached) return cached;
   var url = SITE_ORIGIN + "/" + locale + "/" + String(pathName || "").replace(/^\/|\/$/g, "") + "/";
   var data = await httpGet(url);
-  return responseToText(data);
+  var text = responseToText(data);
+  if (text) writePageCache(cacheKey, text);
+  return text;
 }
 
 async function rankingRowsToItems(rows, params) {
