@@ -121,7 +121,7 @@
       "url": "https://raw.githubusercontent.com/LaoTouWanYouXi/FW/main/widgets/javcosmos.js"
     },
     {
-      "id": "laotou.sharedparams",
+      "id": "sharedparams",
       "title": "参数配置中心",
       "description": "在「全局参数」中填写参数，再运行「保存参数」写入 rex 共享缓存，供其他 widget 共享读取",
       "requiredVersion": "0.0.1",
