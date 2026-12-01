@@ -10,22 +10,13 @@ WidgetMetadata = {
   id: "guangya.jav",
   title: "光鸭-番号",
   description: "按番号搜索光鸭云盘，详情页自动匹配播放源",
-  iconUrl:'https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/03CNSoft\/guangya.png',
   author: "老头",
   version: "1.0.2",
   requiredVersion: "0.0.1",
   site: "https://www.guangyapan.com",
   detailCacheDuration: 300,
-  
-  globalParams: [
-    {
-      name: "refresh_token",
-      title: "光鸭 Refresh Token",
-      type: "input",
-      value: "",
-      placeholder: "填入光鸭 refresh_token（gy.- 开头）"
-    }
-  ],
+
+  globalParams: [],
 
   search: {
     title: "番号搜索",
@@ -112,7 +103,10 @@ function isVideoFile(name) {
 }
 
 function resolveRefreshToken(params) {
-  return getText(params && params.refresh_token) || getText(Widget.storage.get("guangya_refresh_token"));
+  return getText(params && params.refresh_token) ||
+    getText(Widget.storage.get("shared.params.guangya_token")) ||
+    getText(Widget.storage.get("shared.params.refresh_token")) ||
+    getText(Widget.storage.get("guangya_refresh_token"));
 }
 
 function accountHeaders() {
@@ -184,6 +178,7 @@ async function refreshAccessToken(refreshToken) {
   );
   if (data.refresh_token) {
     Widget.storage.set("guangya_refresh_token", data.refresh_token);
+    try { Widget.storage.set("shared.params.guangya_token", data.refresh_token); } catch (eShared) {}
   }
   return data.access_token;
 }
