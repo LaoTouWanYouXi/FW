@@ -119,15 +119,6 @@
       "version": "1.0.0",
       "author": "老头",
       "url": "https://raw.githubusercontent.com/LaoTouWanYouXi/FW/main/widgets/javcosmos.js"
-    },
-    {
-      "id": "shared.params",
-      "title": "参数配置中心",
-      "description": "手动填写各模块所需参数并写入 rex 缓存，供其他 widget 共享读取",
-      "requiredVersion": "0.0.1",
-      "version": "1.0.0",
-      "author": "老头",
-      "url": "https://raw.githubusercontent.com/LaoTouWanYouXi/FW/main/widgets/shared-params.js"
     }
   ]
 }
