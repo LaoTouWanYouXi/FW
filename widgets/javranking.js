@@ -558,7 +558,7 @@ var EXPLORE_FILTER_PARAMS = [
 WidgetMetadata = {
   id: "javranking.cc",
   title: "JavRanking",
-  version: "1.6.9",
+  version: "1.7.0",
   requiredVersion: "0.0.1",
   description:
     "权威榜单 / LTX 最强 AI 破解 / 片库探索题材(≥60部) / 神作 / 女优战力；列表阶段获取高清横图，详情复用图片；磁力在相似作品栏显示 LTX破解 标识，点击转存光鸭；详情点演员可看作品。",
@@ -1302,13 +1302,10 @@ function buildCoverBundleFromUrls(poster, backdrop) {
 function buildListCoverBundle(code, siteFallback, sitePosterFallback) {
   var fallback = resolveSiteCoverFallback(siteFallback);
   var sitePoster = resolveSiteCoverFallback(sitePosterFallback) || fallback;
-  // 与站点列表保持一致：优先直接使用站点封面，番号拼接候选图仅在无站点封面时兜底
-  if (fallback || sitePoster) {
-    return buildCoverBundleFromUrls(sitePoster || fallback, fallback || sitePoster);
-  }
   var candidates = buildImageCandidatesFromValue(code);
-  var poster = chooseFirstCandidate(candidates.posterCandidates, "");
-  var backdrop = chooseFirstCandidate(candidates.backdropCandidates, poster);
+  // 对齐 javdb 可视化版 chooseFirstCandidate：直接选高清候选，不做 HEAD/GET 探测。
+  var poster = chooseFirstCandidate(candidates.posterCandidates, sitePoster || fallback);
+  var backdrop = chooseFirstCandidate(candidates.backdropCandidates, fallback || sitePoster || poster);
   return buildCoverBundleFromUrls(poster, backdrop);
 }
 
@@ -2060,6 +2057,11 @@ async function enrichItemsWithVerifiedHdCovers(items) {
   for (var i = 0; i < (items || []).length; i++) {
     var item = items[i];
     if (!item || item.mediaType === "person") continue;
+    // 已带站点真实封面的列表项跳过番号拼接覆盖
+    if (item.__siteCover) {
+      delete item.__siteCover;
+      continue;
+    }
     var owned = parseOwnedLink(item.link);
     var videoId = owned && owned.kind === "video" ? owned.videoId : "";
     var code = normalizeCode((owned && owned.code) || item.id || item.title);
@@ -2082,7 +2084,11 @@ function mapIndexVideo(v, extra) {
   var title = getText(v.title || code || videoId);
   if (code && title.toUpperCase().indexOf(code) !== 0) title = code + " " + title;
   var coverCand = resolveVideoCoverCandidates(videoId, v.coverUrl);
-  var covers = buildLandscapeListCovers(code || title, coverCand);
+  // 列表封面直接用站点数据（索引 cover 列 = 站点列表实际封面），不再走番号拼接猜图
+  var covers = coverCand.primary
+    ? { coverUrl: coverCand.primary, backdropPath: coverCand.primary, detailPoster: coverCand.poster || coverCand.primary, __siteCover: true }
+    : buildLandscapeListCovers(code || title, coverCand);
+  var siteCover = covers.__siteCover === true;
   var actors = [];
   if (Array.isArray(v.actorLinks)) {
     v.actorLinks.forEach(function (a) {
@@ -2109,6 +2115,7 @@ function mapIndexVideo(v, extra) {
     detailPoster: covers.detailPoster || coverCand.poster || undefined,
     backdropPath: covers.backdropPath || coverCand.backdrop || undefined,
     previewUrl: videoId ? sitePreviewUrl(videoId) : undefined,
+    __siteCover: siteCover,
   };
 }
 

@@ -47,7 +47,7 @@
 WidgetMetadata = {
   id: "javverse.catalog", // 保持不变，避免已订阅用户失效；站点已换成 javcosmos
   title: "JAV Cosmos",
-  version: "1.0.4",
+  version: "1.0.5",
   requiredVersion: "0.0.1",
   description:
     "JAV Cosmos：作品池 / 抽一部 / 千级类别（直连）/ 详情加速（门禁复用 + HTML/磁力并行）/ 光鸭按目录转存。站点在线流含私有 HLS Token，外置播放器不可播故不返回播放源。",
@@ -1435,6 +1435,53 @@ function parseMagnetsFromHtml(html) {
   return out;
 }
 
+/** Sukebei（nyaa）RSS 兜底：免登录公共源，按番号搜种子并构造磁力 */
+function parseSukebeiRss(xml) {
+  var out = [];
+  if (!xml) return out;
+  var items = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
+  for (var i = 0; i < items.length && out.length < 30; i++) {
+    var it = items[i];
+    var hash = (it.match(/<nyaa:infoHash>([0-9a-fA-F]{32,40})<\/nyaa:infoHash>/) || [])[1];
+    if (!hash) continue;
+    hash = hash.toLowerCase();
+    var title = (it.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || "";
+    var size = (it.match(/<nyaa:size>([\s\S]*?)<\/nyaa:size>/) || [])[1] || "";
+    var seeders = (it.match(/<nyaa:seeders>(\d+)<\/nyaa:seeders>/) || [])[1] || "0";
+    title = title.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").trim();
+    var quality = (title.match(/(4K|2160|1080|720)/i) || [])[1] || "";
+    out.push({
+      magnet: "magnet:?xt=urn:btih:" + hash + "&dn=" + encodeURIComponent(title),
+      hash: hash,
+      title: title,
+      size: size,
+      seeders: seeders,
+      quality: quality,
+    });
+  }
+  return out;
+}
+
+async function fetchMagnetsFromSukebei(code) {
+  try {
+    var q = getText(code);
+    if (!q) return [];
+    var url =
+      "https://sukebei.nyaa.si/?page=rss&q=" +
+      encodeURIComponent(q) +
+      "&s=size&o=desc";
+    var resp = await Widget.http.get(url, {
+      headers: { "user-agent": "Mozilla/5.0", accept: "application/rss+xml, application/xml, text/xml, */*" },
+      timeout: 15000,
+    });
+    var xml = resp && (typeof resp.data === "string" ? resp.data : resp.body || resp.text || "");
+    return parseSukebeiRss(xml);
+  } catch (e) {
+    console.log("[javcosmos] sukebei skip:", (e && e.message) || e);
+    return [];
+  }
+}
+
 async function fetchMagnets(workId) {
   try {
     var json = await fetchJson("/api/works/" + encodeURIComponent(workId) + "/magnets", {
@@ -1976,6 +2023,8 @@ async function loadDetail(link, params) {
     magnets = detailPair[1] || [];
     // 磁力 API 匿名 403 → 从详情页 HTML/RSC 载荷兜底抽取
     if (!magnets.length && html) magnets = parseMagnetsFromHtml(html);
+    // HTML 也没有 → Sukebei RSS 按番号搜种子（免登录公共源）
+    if (!magnets.length && code) magnets = await fetchMagnetsFromSukebei(code);
 
     var genres = extractLinks(html, "genre");
     var actresses = extractLinks(html, "actress");
