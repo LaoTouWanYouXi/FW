@@ -10,27 +10,28 @@
  */
 
 WidgetMetadata = {
-  id: "shared.params.config",
+  id: "laotou.sharedparams",
   title: "参数配置中心",
   version: "1.0.0",
   requiredVersion: "0.0.1",
-  description: "手动填写各模块所需参数并写入 rex 缓存，供其他 widget 共享读取",
-  author: "SharedParams",
+  description: "在「全局参数」中填写参数，再运行「保存参数」写入 rex 缓存，供其他 widget 共享读取",
+  author: "老头",
   site: "https://modules.rexnow.app/",
+  globalParams: [
+    { name: "guangya_token", title: "光鸭 Token", type: "input", value: "", placeholder: "填入光鸭 refresh_token（gy. 开头）" },
+    { name: "guangya_parent_id", title: "光鸭 Parent ID", type: "input", value: "", placeholder: "留空=根目录" },
+    { name: "magnet_min_video_mb", title: "磁力最小视频体积(MB)", type: "input", value: "0", placeholder: "过滤广告等小文件" },
+    { name: "magnet_block_patterns", title: "磁力拦截正则", type: "input", value: "", placeholder: "分号分隔；留空用默认规则" }
+  ],
   modules: [
     {
       id: "saveParams",
       title: "保存参数",
       functionName: "saveParams",
-      description: "填写后运行，写入 rex 缓存",
+      description: "运行后把全局参数写入 rex 缓存",
       cacheDuration: 0,
       requiresWebView: false,
-      params: [
-        { name: "guangya_token", title: "光鸭 Token（gy.xxx）", type: "input", placeholders: [{ title: "示例", value: "gy.xxxxxxxxxxxx" }] },
-        { name: "guangya_parent_id", title: "光鸭 Parent ID", type: "input" },
-        { name: "magnet_min_video_mb", title: "磁力最小视频体积(MB)", type: "input", placeholders: [{ title: "默认", value: "300" }] },
-        { name: "magnet_block_patterns", title: "磁力屏蔽关键词（逗号分隔）", type: "input" }
-      ]
+      params: []
     },
     {
       id: "viewParams",
@@ -90,6 +91,25 @@ function spExtractGuangyaToken(raw) {
  */
 async function saveParams(params) {
   params = params || {};
+
+  // 兜底：如果客户端没有把 globalParams 合并进 params，手动拉取一次
+  try {
+    var gp = typeof Widget.getGlobalParams === 'function' ? Widget.getGlobalParams() : Widget.globalParams;
+    if (gp && typeof gp.then === 'function') gp = await gp;
+    if (gp && typeof gp === 'object') {
+      if (Array.isArray(gp)) {
+        for (var g = 0; g < gp.length; g++) {
+          var item = gp[g];
+          if (item && item.name && params[item.name] === undefined) {
+            params[item.name] = item.value !== undefined ? item.value : item.val;
+          }
+        }
+      } else {
+        for (var gk in gp) if (gp.hasOwnProperty(gk) && params[gk] === undefined) params[gk] = gp[gk];
+      }
+    }
+  } catch (eGet) {}
+
   var saved = [];
   var skipped = [];
 
