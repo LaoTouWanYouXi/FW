@@ -1,20 +1,23 @@
-/**
+﻿/**
  * SharedParams 参数配置模块（rex / ForwardWidget）
  *
- * 功能：手动填写参数 → 保存到 rex 缓存（Widget.storage），
- * 供其他 widget（光鸭/JavDB/磁力/流媒体等）通过 storage 读取。
+ * 功能：在「全局参数」中手动填写 → 运行「保存参数」写入 rex 共享缓存，
+ * 供其他 widget 通过 Widget.sharedCache 读取。
  *
- * 存储键名约定（与其他 widget 共享）：
- *   shared.params.guangya_token / guangya_parent_id
- *   shared.params.magnet_min_video_mb / magnet_block_patterns
+ * 跨脚本共享：Widget.storage 是模块内存储，不与其他脚本共享；
+ * 本模块写入 namespace 为 "shared.params" 的共享缓存，同时写一份本地 storage 兜底。
+ *
+ * 共享键名（与其他 widget 约定一致）：
+ *   guangya_token / guangya_parent_id
+ *   magnet_min_video_mb / magnet_block_patterns
  */
 
 WidgetMetadata = {
   id: "laotou.sharedparams",
   title: "参数配置中心",
-  version: "1.0.0",
+  version: "1.1.0",
   requiredVersion: "0.0.1",
-  description: "在「全局参数」中填写参数，再运行「保存参数」写入 rex 缓存，供其他 widget 共享读取",
+  description: "在「全局参数」中填写参数，再运行「保存参数」写入 rex 共享缓存，供其他 widget 共享读取",
   author: "老头",
   site: "https://modules.rexnow.app/",
   globalParams: [
@@ -28,7 +31,7 @@ WidgetMetadata = {
       id: "saveParams",
       title: "保存参数",
       functionName: "saveParams",
-      description: "运行后把全局参数写入 rex 缓存",
+      description: "运行后把全局参数写入 rex 共享缓存",
       cacheDuration: 0,
       requiresWebView: false,
       params: []
@@ -37,7 +40,7 @@ WidgetMetadata = {
       id: "viewParams",
       title: "查看已存参数",
       functionName: "viewParams",
-      description: "读取当前缓存中的参数",
+      description: "读取当前共享缓存中的参数",
       cacheDuration: 0,
       requiresWebView: false,
       params: []
@@ -84,10 +87,41 @@ function spExtractGuangyaToken(raw) {
   return m ? m[0] : '';
 }
 
+// ---------- 跨脚本共享读写 ----------
+// Widget.storage 是模块内存储，不与其他脚本共享；
+// 必须用 Widget.sharedCache（namespace = "shared.params"）才能被其他 widget 读取
+function spCacheGet(key) {
+  try {
+    if (Widget.sharedCache && typeof Widget.sharedCache.get === 'function') {
+      var v = Widget.sharedCache.get('shared.params', key);
+      if (v !== null && v !== undefined && v !== '') return v;
+    }
+  } catch (e) {}
+  try { return Widget.storage.get(spStorageKey(key)); } catch (e2) { return null; }
+}
+
+function spCacheSet(key, value) {
+  try {
+    if (Widget.sharedCache && typeof Widget.sharedCache.set === 'function') {
+      Widget.sharedCache.set('shared.params', key, value);
+    }
+  } catch (e) {}
+  try { Widget.storage.set(spStorageKey(key), value); } catch (e2) {}
+}
+
+function spCacheRemove(key) {
+  try {
+    if (Widget.sharedCache && typeof Widget.sharedCache.remove === 'function') {
+      Widget.sharedCache.remove('shared.params', key);
+    }
+  } catch (e) {}
+  try { Widget.storage.remove(spStorageKey(key)); } catch (e2) {}
+}
+
 // ====================== 处理函数 ======================
 
 /**
- * 保存参数模块：手动填写参数 → 写入 rex 缓存
+ * 保存参数模块：把全局参数写入 rex 共享缓存
  */
 async function saveParams(params) {
   params = params || {};
@@ -130,10 +164,10 @@ async function saveParams(params) {
         skipped.push(key);
       } else if (norm === null) {
         // 显式填空字符串：清除该项
-        Widget.storage.remove(spStorageKey(key));
+        spCacheRemove(key);
         skipped.push(key);
       } else {
-        Widget.storage.set(spStorageKey(key), norm);
+        spCacheSet(key, norm);
         saved.push(key);
       }
     } catch (e) {
@@ -163,7 +197,7 @@ async function viewParams(params) {
   for (var i = 0; i < SP_KEYS.length; i++) {
     var key = SP_KEYS[i];
     var val = null;
-    try { val = Widget.storage.get(spStorageKey(key)); } catch (e) {}
+    try { val = spCacheGet(key); } catch (e) {}
     var norm = spNormalize(val);
     if (norm !== null && norm !== '') {
       var display = String(norm);
@@ -193,7 +227,7 @@ async function clearParams(params) {
   var removed = [];
   for (var i = 0; i < SP_KEYS.length; i++) {
     try {
-      Widget.storage.remove(spStorageKey(SP_KEYS[i]));
+      spCacheRemove(SP_KEYS[i]);
       removed.push(SP_KEYS[i]);
     } catch (e) {
       console.error('[SharedParams] 删除失败 ' + SP_KEYS[i] + ': ' + (e.message || e));
