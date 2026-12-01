@@ -1,7 +1,7 @@
-WidgetMetadata = {
+﻿WidgetMetadata = {
   id: "forward.netflav",
   title: "Netflav",
-  version: "1.8.3",
+  version: "1.8.4",
   requiredVersion: "0.0.1",
   description: "Netflav 手机直连浏览：分类独立模块与分类选择器、搜索与增强详情；18mag 番号磁力与光鸭转存",
   author: "老头",

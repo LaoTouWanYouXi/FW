@@ -1,4 +1,4 @@
-// ==================== 光鸭云盘 番号模块 ====================
+﻿// ==================== 光鸭云盘 番号模块 ====================
 // 功能：
 //   1. 按番号 / 欧美 Scene 关键词搜索光鸭网盘文件
 //   2. 作为 Stream Source，在番号详情页自动匹配网盘文件并直链播放
@@ -11,7 +11,7 @@ WidgetMetadata = {
   title: "光鸭-番号",
   description: "按番号搜索光鸭云盘，详情页自动匹配播放源",
   author: "老头",
-  version: "1.0.2",
+  version: "1.0.3",
   requiredVersion: "0.0.1",
   site: "https://www.guangyapan.com",
   detailCacheDuration: 300,

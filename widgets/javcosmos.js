@@ -1,4 +1,4 @@
-/**
+﻿/**
  * JAV Cosmos ForwardWidget / rex 模块
  * 站点: https://javcosmos.com/
  * 由 javverse.com 1.4.8 迁移而来（2026-11-23，见底部 CHANGELOG）
@@ -47,7 +47,7 @@
 WidgetMetadata = {
   id: "javverse.catalog", // 保持不变，避免已订阅用户失效；站点已换成 javcosmos
   title: "JAV Cosmos",
-  version: "1.0.2",
+  version: "1.0.3",
   requiredVersion: "0.0.1",
   description:
     "JAV Cosmos：作品池 / 抽一部 / 千级类别（直连）/ 详情加速（门禁复用 + HTML/磁力并行）/ 光鸭按目录转存。站点在线流含私有 HLS Token，外置播放器不可播故不返回播放源。",

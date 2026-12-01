@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Catemby Legacy ForwardWidget
  * 数据源：JavDB API + catemby 站点播放解析
  */
@@ -1552,38 +1552,10 @@ WidgetMetadata = {
   author: "老头",
   site: "https://catembylegacy.fastcdn.dpdns.org",
   iconUrl:'https://catembylegacy.fastcdn.dpdns.org/favicon.ico',
-  version: "1.10.9",
+  version: "1.11.0",
   requiredVersion: "0.0.2",
   detailCacheDuration: 3600,
   globalParams: [
-    {
-      name: "guangya_token",
-      title: "光鸭 refresh_token",
-      type: "input",
-      description: "gy.- 开头；填写后详情页磁力栏点击可直转光鸭",
-      value: "",
-    },
-    {
-      name: "guangya_parent_id",
-      title: "光鸭保存目录 ID",
-      type: "input",
-      description: "留空保存到根目录",
-      value: "",
-    },
-    {
-      name: "magnet_min_video_mb",
-      title: "最小保留视频 MB",
-      type: "input",
-      description: "0=仅按相对体积判断小广告片",
-      value: "0",
-    },
-    {
-      name: "magnet_block_patterns",
-      title: "拦截正则（可选）",
-      type: "input",
-      description: "分号分隔；留空用内置规则",
-      value: "",
-    },
     {
       name: "catemby_resolve_url",
       title: "播放源令牌地址（手动后备）",
@@ -3744,7 +3716,37 @@ async function unwrapStoreValue(val) {
   return normalizeStoreValue(val);
 }
 
+// shared.params.* 键需经 Widget.sharedCache 跨脚本共享（storage 是模块内存储）
+function cbSharedCacheParts(key) {
+  var prefix = "shared.params.";
+  return String(key).indexOf(prefix) === 0 ? ["shared.params", key.slice(prefix.length)] : null;
+}
+
+function cbSharedCacheGet(key) {
+  var p = cbSharedCacheParts(key);
+  if (!p) return undefined;
+  try {
+    if (Widget.sharedCache && typeof Widget.sharedCache.get === "function") {
+      var v = Widget.sharedCache.get(p[0], p[1]);
+      if (v !== null && v !== undefined && v !== "") return v;
+    }
+  } catch (e) {}
+  return undefined;
+}
+
+function cbSharedCacheSet(key, value) {
+  var p = cbSharedCacheParts(key);
+  if (!p) return;
+  try {
+    if (Widget.sharedCache && typeof Widget.sharedCache.set === "function") {
+      Widget.sharedCache.set(p[0], p[1], value);
+    }
+  } catch (e) {}
+}
+
 function readStore(key) {
+  var sc = cbSharedCacheGet(key);
+  if (sc !== undefined) return normalizeStoreValue(sc);
   try {
     return normalizeStoreValue(Widget.storage.get(key));
   } catch (e) {
@@ -3753,6 +3755,8 @@ function readStore(key) {
 }
 
 async function readStoreAsync(key) {
+  var sc = cbSharedCacheGet(key);
+  if (sc !== undefined) return normalizeStoreValue(sc);
   try {
     return await unwrapStoreValue(Widget.storage.get(key));
   } catch (e) {
@@ -3794,12 +3798,14 @@ function coerceGlobalParamsBlob(raw) {
 }
 
 function writeStore(key, value) {
+  cbSharedCacheSet(key, value);
   try {
     Widget.storage.set(key, value);
   } catch (e) {}
 }
 
 async function writeStoreAsync(key, value) {
+  cbSharedCacheSet(key, value);
   try {
     var ret = Widget.storage.set(key, value);
     if (isPromiseLike(ret)) await ret;
@@ -3809,6 +3815,7 @@ async function writeStoreAsync(key, value) {
 function globalParamStorageKeys(name) {
   var widgetId = WidgetMetadata && WidgetMetadata.id ? String(WidgetMetadata.id) : "catemby_legacy";
   return [
+    "shared.params." + name,
     "catemby.global." + name,
     "javdb.global." + name,
     widgetId + ".global." + name,
@@ -4087,6 +4094,7 @@ function persistGlobalParam(name, value) {
   if (!value) return;
   writeStore("catemby.global." + name, value);
   writeStore("javdb.global." + name, value);
+  try { writeStore("shared.params." + name, value); } catch (eShared) {}
 }
 
 async function persistGlobalParamAsync(name, value) {
@@ -4094,6 +4102,7 @@ async function persistGlobalParamAsync(name, value) {
   if (!value) return;
   await writeStoreAsync("catemby.global." + name, value);
   await writeStoreAsync("javdb.global." + name, value);
+  try { await writeStoreAsync("shared.params." + name, value); } catch (eShared) {}
 }
 
 function syncParams(params) {
@@ -4263,8 +4272,12 @@ function getGuangyaConfigFromStore(params) {
     guangya_parent_id: parentId,
     magnet_filter: "1",
     magnet_video_only: "1",
-    magnet_min_video_mb: readStore("catemby.global.magnet_min_video_mb") || readStore("javdb.global.magnet_min_video_mb") || "0",
-    magnet_block_patterns: readStore("catemby.global.magnet_block_patterns") || readStore("javdb.global.magnet_block_patterns") || "",
+    magnet_min_video_mb:
+      readStore("shared.params.magnet_min_video_mb") ||
+      readStore("catemby.global.magnet_min_video_mb") || readStore("javdb.global.magnet_min_video_mb") || "0",
+    magnet_block_patterns:
+      readStore("shared.params.magnet_block_patterns") ||
+      readStore("catemby.global.magnet_block_patterns") || readStore("javdb.global.magnet_block_patterns") || "",
   };
 }
 
@@ -4281,8 +4294,10 @@ async function getGuangyaConfig(params) {
     magnet_filter: "1",
     magnet_video_only: "1",
     magnet_min_video_mb:
+      readStore("shared.params.magnet_min_video_mb") ||
       (await readStoreAsync("catemby.global.magnet_min_video_mb")) || readStore("catemby.global.magnet_min_video_mb") || readStore("javdb.global.magnet_min_video_mb") || "0",
     magnet_block_patterns:
+      readStore("shared.params.magnet_block_patterns") ||
       (await readStoreAsync("catemby.global.magnet_block_patterns")) ||
       readStore("catemby.global.magnet_block_patterns") || readStore("javdb.global.magnet_block_patterns") ||
       "",

@@ -1297,7 +1297,7 @@ var VISUAL_CATEGORY_MODULE = {
 
 /* ===== module: 03-metadata.js ===== */
 
-/* ========================= WidgetMetadata ========================= */
+﻿/* ========================= WidgetMetadata ========================= */
 
 function firstEnumValue(options) {
   if (!options || !options.length) return "";
@@ -1310,7 +1310,7 @@ function firstEnumValue(options) {
 WidgetMetadata = {
   id: "forward.javdb",
   title: "JavDB",
-  version: "4.9.7",
+  version: "4.9.8",
   requiredVersion: "0.0.1",
   description: "JavDB：榜单/厂牌/分类浏览；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级",
   author: "老头",
