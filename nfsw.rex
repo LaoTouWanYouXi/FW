@@ -116,12 +116,12 @@
       "title": "JAV Cosmos",
       "description": "JAV Cosmos：作品池 / 抽一部 / 千级类别（CF 代理）/ 详情加速（门禁复用 + HTML/磁力并行）/ 光鸭按目录转存 / 账号登录（手动 Cookie 优先）。站点在线流含私有 HLS Token，外置播放器不可播故不返回播放源。",
       "requiredVersion": "0.0.1",
-      "version": "2026.11.23.1",
+      "version": "1.0.0",
       "author": "老头",
       "url": "https://raw.githubusercontent.com/LaoTouWanYouXi/FW/main/widgets/javcosmos.js"
     },
     {
-      "id": "shared.params.config",
+      "id": "shared.params",
       "title": "参数配置中心",
       "description": "手动填写各模块所需参数并写入 rex 缓存，供其他 widget 共享读取",
       "requiredVersion": "0.0.1",
