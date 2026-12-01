@@ -121,13 +121,13 @@
       "url": "https://raw.githubusercontent.com/LaoTouWanYouXi/FW/main/widgets/javcosmos.js"
     },
     {
-      "id": "shared-params",
+      "id": "laotou.sharedparams",
       "title": "参数配置中心",
       "description": "在「全局参数」中填写参数，再运行「保存参数」写入 rex 共享缓存，供其他 widget 共享读取",
-      "requiredVersion": "0.0.2",
-      "version": "1.0.0",
+      "requiredVersion": "0.0.1",
+      "version": "1.1.0",
       "author": "老头",
-      "url": "https://raw.githubusercontent.com/LaoTouWanYouXi/FW/main/widgets/shared-params.js"
+      "url": "https://raw.githubusercontent.com/LaoTouWanYouXi/FW/refs/heads/main/widgets/shared-params.js"
     }
   ]
 }
