@@ -103,7 +103,17 @@ function isVideoFile(name) {
 }
 
 function resolveRefreshToken(params) {
+  function spCacheGet(key) {
+    try {
+      if (Widget.sharedCache && typeof Widget.sharedCache.get === "function") {
+        var sv = Widget.sharedCache.get("shared.params", key);
+        if (sv !== null && sv !== undefined && sv !== "") return sv;
+      }
+    } catch (eSC) {}
+    return null;
+  }
   return getText(params && params.refresh_token) ||
+    getText(spCacheGet("guangya_token")) ||
     getText(Widget.storage.get("shared.params.guangya_token")) ||
     getText(Widget.storage.get("shared.params.refresh_token")) ||
     getText(Widget.storage.get("guangya_refresh_token"));
@@ -178,6 +188,11 @@ async function refreshAccessToken(refreshToken) {
   );
   if (data.refresh_token) {
     Widget.storage.set("guangya_refresh_token", data.refresh_token);
+    try {
+      if (Widget.sharedCache && typeof Widget.sharedCache.set === "function") {
+        Widget.sharedCache.set("shared.params", "guangya_token", data.refresh_token);
+      }
+    } catch (eCache) {}
     try { Widget.storage.set("shared.params.guangya_token", data.refresh_token); } catch (eShared) {}
   }
   return data.access_token;
