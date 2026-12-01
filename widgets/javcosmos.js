@@ -47,7 +47,7 @@
 WidgetMetadata = {
   id: "javverse.catalog", // 保持不变，避免已订阅用户失效；站点已换成 javcosmos
   title: "JAV Cosmos",
-  version: "1.0.3",
+  version: "1.0.4",
   requiredVersion: "0.0.1",
   description:
     "JAV Cosmos：作品池 / 抽一部 / 千级类别（直连）/ 详情加速（门禁复用 + HTML/磁力并行）/ 光鸭按目录转存。站点在线流含私有 HLS Token，外置播放器不可播故不返回播放源。",
@@ -1410,6 +1410,31 @@ async function fetchCardsBatch(workIds) {
   }
 }
 
+/** 从详情页 HTML/RSC 载荷里直接抽磁力（API 匿名 403 时的兜底，不发额外请求） */
+function parseMagnetsFromHtml(html) {
+  var out = [];
+  if (!html) return out;
+  var re = /magnet:\?xt=urn:btih:([0-9a-fA-F]{32,40})/g;
+  var seen = {};
+  var m;
+  while ((m = re.exec(html))) {
+    var hash = m[1].toLowerCase();
+    if (seen[hash]) continue;
+    seen[hash] = 1;
+    var tail = html.slice(re.lastIndex, re.lastIndex + 400);
+    var sizeMatch = tail.match(/(\d+(?:\.\d+)?)\s?(TB|GB|MB)/i);
+    var qMatch = tail.match(/(4K|2160|1080|720)/i);
+    out.push({
+      magnet: "magnet:?xt=urn:btih:" + hash,
+      hash: hash,
+      title: "",
+      size: sizeMatch ? sizeMatch[1] + sizeMatch[2].toUpperCase() : "",
+      quality: qMatch ? qMatch[1] : "",
+    });
+  }
+  return out;
+}
+
 async function fetchMagnets(workId) {
   try {
     var json = await fetchJson("/api/works/" + encodeURIComponent(workId) + "/magnets", {
@@ -1949,6 +1974,8 @@ async function loadDetail(link, params) {
     ]);
     html = detailPair[0] || "";
     magnets = detailPair[1] || [];
+    // 磁力 API 匿名 403 → 从详情页 HTML/RSC 载荷兜底抽取
+    if (!magnets.length && html) magnets = parseMagnetsFromHtml(html);
 
     var genres = extractLinks(html, "genre");
     var actresses = extractLinks(html, "actress");

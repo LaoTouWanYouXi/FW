@@ -1,4 +1,4 @@
-/**
+﻿/**
  * JavRanking Widget for rex / ForwardWidget
  * 站点: https://javranking.cc/
  *
@@ -558,7 +558,7 @@ var EXPLORE_FILTER_PARAMS = [
 WidgetMetadata = {
   id: "javranking.cc",
   title: "JavRanking",
-  version: "1.6.6",
+  version: "1.6.9",
   requiredVersion: "0.0.1",
   description:
     "权威榜单 / LTX 最强 AI 破解 / 片库探索题材(≥60部) / 神作 / 女优战力；列表阶段获取高清横图，详情复用图片；磁力在相似作品栏显示 LTX破解 标识，点击转存光鸭；详情点演员可看作品。",
@@ -1302,10 +1302,13 @@ function buildCoverBundleFromUrls(poster, backdrop) {
 function buildListCoverBundle(code, siteFallback, sitePosterFallback) {
   var fallback = resolveSiteCoverFallback(siteFallback);
   var sitePoster = resolveSiteCoverFallback(sitePosterFallback) || fallback;
+  // 与站点列表保持一致：优先直接使用站点封面，番号拼接候选图仅在无站点封面时兜底
+  if (fallback || sitePoster) {
+    return buildCoverBundleFromUrls(sitePoster || fallback, fallback || sitePoster);
+  }
   var candidates = buildImageCandidatesFromValue(code);
-  // 对齐 javdb 可视化版 chooseFirstCandidate：直接选高清候选，不做 HEAD/GET 探测。
-  var poster = chooseFirstCandidate(candidates.posterCandidates, sitePoster || fallback);
-  var backdrop = chooseFirstCandidate(candidates.backdropCandidates, fallback || sitePoster || poster);
+  var poster = chooseFirstCandidate(candidates.posterCandidates, "");
+  var backdrop = chooseFirstCandidate(candidates.backdropCandidates, poster);
   return buildCoverBundleFromUrls(poster, backdrop);
 }
 
@@ -1406,17 +1409,17 @@ function siteOgUrl(videoId) {
   return id ? STATIC_ORIGIN + "/video/og/" + id + ".webp" : "";
 }
 
-/** 封面候选：本站 cover/og 优先，索引 coverUrl 仅作兜底 */
+/** 封面候选：索引 coverUrl（即站点列表实际封面）优先，本站 cover/og 仅兜底 */
 function resolveVideoCoverCandidates(videoId, indexCover) {
+  var fromIndex = resolveSiteCoverFallback(indexCover) || getText(indexCover);
   var fromSite = siteCoverUrl(videoId);
   var fromOg = siteOgUrl(videoId);
-  var fromIndex = resolveSiteCoverFallback(indexCover) || getText(indexCover);
-  var primary = fromSite || fromOg || fromIndex || "";
-  var poster = fromSite || fromOg || fromIndex || "";
+  var primary = fromIndex || fromSite || fromOg || "";
+  var poster = fromIndex || fromSite || fromOg || "";
   return {
     primary: primary,
     poster: poster,
-    backdrop: fromOg || fromSite || fromIndex || primary,
+    backdrop: fromIndex || fromOg || fromSite || primary,
   };
 }
 
@@ -1656,10 +1659,66 @@ function readCachedSearchIndex(params) {
   return null;
 }
 
+/** search-index schemaVersion>=3：视频行是压缩数组，按 cols 解码回旧对象格式 */
+var INDEX_SCOPE_MAP = { 0: "censored", 1: "uncensored", 2: "fc2" };
+var INDEX_COL_ALIAS = {
+  id: "videoId",
+  code: "code",
+  title: "title",
+  score: "score",
+  scope: "scope",
+  cover: "coverUrl",
+  date: "releaseDate",
+  sub: "sub",
+  rank: "rank",
+  actors: "actorLinks",
+  ltx: "hasLtx",
+};
+
+function normalizeIndexVideoRow(row, cols) {
+  if (!Array.isArray(row)) return row; // 旧版对象格式直接返回
+  var out = {};
+  for (var i = 0; i < cols.length && i < row.length; i++) {
+    var name = INDEX_COL_ALIAS[cols[i]] || cols[i];
+    out[name] = row[i];
+  }
+  var s = out.scope;
+  if (typeof s === "number") out.scope = INDEX_SCOPE_MAP[s] || "";
+  if (out.hasLtx === 1) out.hasLtx = true;
+  else if (out.hasLtx === 0) out.hasLtx = false;
+  var acts = out.actorLinks;
+  if (acts && !Array.isArray(acts) && Array.isArray(acts.value)) acts = acts.value;
+  if (Array.isArray(acts)) {
+    out.actorLinks = acts.map(function (a) {
+      if (Array.isArray(a)) return { slug: a[0], name: a[1], score: a[2] };
+      return a;
+    });
+  } else {
+    delete out.actorLinks;
+  }
+  return out;
+}
+
+function normalizeSearchIndex(data) {
+  if (!data || typeof data !== "object") return data;
+  if (!Array.isArray(data.videos)) return data;
+  var cols = Array.isArray(data.cols) && data.cols.length ? data.cols : null;
+  var rows = data.videos;
+  var needsNormalize = cols && rows.length && Array.isArray(rows[0]);
+  if (needsNormalize) {
+    data.videos = rows.map(function (row) {
+      return normalizeIndexVideoRow(row, cols);
+    });
+  }
+  // schema v3 不再带 categories；补空数组保证 isValidFilterIndex 通过
+  if (!Array.isArray(data.categories)) data.categories = [];
+  return data;
+}
+
 async function getSearchIndex(params) {
   var locale = localeOf(params);
   var cached = readCachedSearchIndex(params);
-  if (cached) return cached;
+  if (cached) return normalizeSearchIndex(cached);
   if (SEARCH_INDEX_PENDING_REQUESTS[locale]) return await SEARCH_INDEX_PENDING_REQUESTS[locale];
   var request = (async function () {
     var url = SITE_ORIGIN + "/" + locale + "/search-index.json";
@@ -1672,6 +1731,7 @@ async function getSearchIndex(params) {
       }
     }
     if (!data || !Array.isArray(data.videos)) throw new Error("search-index.json 无效");
+    data = normalizeSearchIndex(data);
     var fetchedAt = Date.now();
     SEARCH_INDEX_MEMORY_CACHE[locale] = { ts: fetchedAt, data: data };
     try {
