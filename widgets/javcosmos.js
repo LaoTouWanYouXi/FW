@@ -70,27 +70,6 @@ WidgetMetadata = {
       type: "count",
       value: "24",
     },
-    {
-      name: "guangya_token",
-      title: "光鸭 refresh_token",
-      type: "input",
-      value: "",
-      description: "www.guangyapan.com 登录后复制最新 refresh_token（gy. 开头）；仅用于磁力一键转存",
-    },
-    {
-      name: "guangya_parent_id",
-      title: "光鸭父目录 ID",
-      type: "input",
-      value: "",
-      description: "可选，离线任务保存到指定目录；留空用根目录",
-    },
-    {
-      name: "magnet_min_video_mb",
-      title: "最小保留视频 MB",
-      type: "input",
-      value: "0",
-      description: "对齐 javdb：过滤广告等小文件；0=仅按相对体积判断小广告片",
-    },
   ],
   search: {
     title: "搜索",
@@ -576,6 +555,7 @@ function rememberParams(params) {
     }
     if (token && Widget.storage && typeof Widget.storage.set === "function") {
       Widget.storage.set("jv.guangya_token", token);
+      try { gyWriteStore("shared.params.guangya_token", token); } catch (eShared) {}
     }
     var parentId =
       getText(params && params.guangya_parent_id) ||
@@ -2267,8 +2247,19 @@ function gyNormalizeToken(token) {
   return token;
 }
 
+// shared.params.* 键需经 Widget.sharedCache 跨脚本共享（storage 是模块内存储）
+function gySharedCacheParts(key) {
+  var prefix = "shared.params.";
+  return String(key).indexOf(prefix) === 0 ? ["shared.params", key.slice(prefix.length)] : null;
+}
+
 function gyReadStore(key) {
   try {
+    var sp = gySharedCacheParts(key);
+    if (sp && Widget.sharedCache && typeof Widget.sharedCache.get === "function") {
+      var v = Widget.sharedCache.get(sp[0], sp[1]);
+      if (v !== null && v !== undefined && v !== "") return v;
+    }
     return Widget.storage.get(key);
   } catch (e) {
     return "";
@@ -2276,6 +2267,12 @@ function gyReadStore(key) {
 }
 
 function gyWriteStore(key, value) {
+  try {
+    var sp = gySharedCacheParts(key);
+    if (sp && Widget.sharedCache && typeof Widget.sharedCache.set === "function") {
+      Widget.sharedCache.set(sp[0], sp[1], value);
+    }
+  } catch (e) {}
   try {
     Widget.storage.set(key, value);
   } catch (e) {}
@@ -2417,6 +2414,7 @@ async function gyEnsureAccessToken(refreshToken, did) {
       });
       try {
         Widget.storage.set("jv.guangya_token", newRefresh);
+        gyWriteStore("shared.params.guangya_token", newRefresh);
       } catch (e) {}
       return data.access_token;
     } finally {
@@ -2834,6 +2832,7 @@ function gyWidgetId() {
 function gyStorageKeysFor(name) {
   var id = gyWidgetId();
   var keys = [
+    "shared.params." + name,
     id + ".globalParams." + name,
     id + ".global." + name,
     "forward." + id + ".globalParams." + name,
@@ -2923,6 +2922,7 @@ async function resolveGuangyaTokenAsync(params) {
   if (token) {
     try {
       Widget.storage.set("jv.guangya_token", token);
+      gyWriteStore("shared.params.guangya_token", token);
     } catch (e3) {}
   }
   return token;

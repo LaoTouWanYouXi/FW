@@ -11,11 +11,7 @@ WidgetMetadata = {
   detailCacheDuration: 300,
   globalParams: [
     { name: "locale", title: "语言", type: "enumeration", value: "zh", enumOptions: [{ title: "中文", value: "zh" }, { title: "English", value: "en" }] },
-    { name: "magnet_enabled", title: "18mag 磁力", type: "enumeration", value: "1", enumOptions: [{ title: "显示", value: "1" }, { title: "关闭", value: "0" }] },
-    { name: "guangya_token", title: "光鸭 refresh_token", type: "input", value: "", description: "只在点击转存时使用；不发送给 Netflav 或 18mag" },
-    { name: "guangya_parent_id", title: "光鸭保存目录 ID", type: "input", value: "", description: "留空保存到根目录" },
-    { name: "magnet_min_video_mb", title: "最小保留视频 MB", type: "input", value: "0" },
-    { name: "magnet_block_patterns", title: "拦截正则", type: "input", value: "", description: "分号分隔；留空使用广告/预告过滤规则" }
+    { name: "magnet_enabled", title: "18mag 磁力", type: "enumeration", value: "1", enumOptions: [{ title: "显示", value: "1" }, { title: "关闭", value: "0" }] }
   ],
   modules: [
     { id: "recommended", title: "推荐", functionName: "loadRecommended", cacheDuration: 600, params: [{ name: "page", title: "页码", type: "page", value: "1" }] },
@@ -63,7 +59,37 @@ function normalizeStoreValue(value) {
   return String(value).trim();
 }
 
+// shared.params.* 键需经 Widget.sharedCache 跨脚本共享（storage 是模块内存储）
+function nfSharedCacheParts(key) {
+  var prefix = "shared.params.";
+  return String(key).indexOf(prefix) === 0 ? ["shared.params", key.slice(prefix.length)] : null;
+}
+
+function nfSharedCacheGet(key) {
+  var p = nfSharedCacheParts(key);
+  if (!p) return undefined;
+  try {
+    if (Widget.sharedCache && typeof Widget.sharedCache.get === "function") {
+      var v = Widget.sharedCache.get(p[0], p[1]);
+      if (v !== null && v !== undefined && v !== "") return v;
+    }
+  } catch (e) {}
+  return undefined;
+}
+
+function nfSharedCacheSet(key, value) {
+  var p = nfSharedCacheParts(key);
+  if (!p) return;
+  try {
+    if (Widget.sharedCache && typeof Widget.sharedCache.set === "function") {
+      Widget.sharedCache.set(p[0], p[1], value);
+    }
+  } catch (e) {}
+}
+
 function readStorageRaw(key) {
+  var sc = nfSharedCacheGet(key);
+  if (sc !== undefined) return sc;
   try {
     var value = Widget.storage.get(key);
     if (!isPromiseLike(value) && value != null) return value;
@@ -72,6 +98,8 @@ function readStorageRaw(key) {
 }
 
 async function readStorageRawAsync(key) {
+  var sc = nfSharedCacheGet(key);
+  if (sc !== undefined) return sc;
   try {
     var value = await Widget.storage.get(key);
     if (value != null) return value;
@@ -84,6 +112,7 @@ async function readStoreAsync(key) { return normalizeStoreValue(await readStorag
 
 function writeStore(key, value) {
   NF_MEMORY[key] = value;
+  nfSharedCacheSet(key, value);
   try {
     var pending = Widget.storage.set(key, value);
     if (isPromiseLike(pending)) pending.catch(function () {});
@@ -92,6 +121,7 @@ function writeStore(key, value) {
 
 async function writeStoreAsync(key, value) {
   NF_MEMORY[key] = value;
+  nfSharedCacheSet(key, value);
   try { await Widget.storage.set(key, value); } catch (e) {}
 }
 
@@ -160,7 +190,7 @@ function nfPickFromParamsTree(params, aliases) {
 
 function nfStorageKeysFor(name) {
   var id = nfWidgetId();
-  var keys = [id + ".globalParams." + name, id + ".global." + name, "forward." + id + ".globalParams." + name, NF_PARAM_PREFIX + name, name];
+  var keys = ["shared.params." + name, id + ".globalParams." + name, id + ".global." + name, "forward." + id + ".globalParams." + name, NF_PARAM_PREFIX + name, name];
   if (/token|refresh/i.test(name)) keys.push("netflav.guangya_token", "guangya_refresh_token");
   if (/parent/i.test(name)) keys.push("netflav.guangya_parent_id");
   return keys;
@@ -1798,6 +1828,7 @@ async function ensureGuangyaAccessToken(refreshToken, did) {
         expiresAt: Date.now() + Number(data.expires_in || 3600) * 1000,
       });
       await persistGlobalParamAsync("guangya_token", newRefresh);
+      writeStore("shared.params.guangya_token", newRefresh);
       return data.access_token;
     } catch (err) {
       throw new Error(gyAuthErrorText(err, null, 0));
