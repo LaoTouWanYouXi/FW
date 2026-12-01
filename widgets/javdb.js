@@ -1353,34 +1353,6 @@ WidgetMetadata = {
       value: "",
     },
     */
-    {
-      name: "guangya_token",
-      title: "光鸭 refresh_token",
-      type: "input",
-      description: "gy.- 开头；用于详情磁力转存光鸭云盘",
-      value: "",
-    },
-    {
-      name: "guangya_parent_id",
-      title: "光鸭保存目录 ID",
-      type: "input",
-      description: "留空保存到根目录",
-      value: "",
-    },
-    {
-      name: "magnet_min_video_mb",
-      title: "最小保留视频 MB",
-      type: "input",
-      description: "0=仅按相对体积判断小广告片",
-      value: "0",
-    },
-    {
-      name: "magnet_block_patterns",
-      title: "拦截正则（可选）",
-      type: "input",
-      description: "分号分隔；留空用内置规则",
-      value: "",
-    },
   ],
   modules: [
     {
@@ -3200,7 +3172,37 @@ async function unwrapStoreValue(val) {
   return normalizeStoreValue(val);
 }
 
+// shared.params.* 键需经 Widget.sharedCache 跨脚本共享（storage 是模块内存储）
+function jdSharedCacheParts(key) {
+  var prefix = "shared.params.";
+  return String(key).indexOf(prefix) === 0 ? ["shared.params", key.slice(prefix.length)] : null;
+}
+
+function jdSharedCacheGet(key) {
+  var p = jdSharedCacheParts(key);
+  if (!p) return undefined;
+  try {
+    if (Widget.sharedCache && typeof Widget.sharedCache.get === "function") {
+      var v = Widget.sharedCache.get(p[0], p[1]);
+      if (v !== null && v !== undefined && v !== "") return v;
+    }
+  } catch (e) {}
+  return undefined;
+}
+
+function jdSharedCacheSet(key, value) {
+  var p = jdSharedCacheParts(key);
+  if (!p) return;
+  try {
+    if (Widget.sharedCache && typeof Widget.sharedCache.set === "function") {
+      Widget.sharedCache.set(p[0], p[1], value);
+    }
+  } catch (e) {}
+}
+
 function readStore(key) {
+  var sc = jdSharedCacheGet(key);
+  if (sc !== undefined) return normalizeStoreValue(sc);
   try {
     return normalizeStoreValue(Widget.storage.get(key));
   } catch (e) {
@@ -3209,6 +3211,8 @@ function readStore(key) {
 }
 
 async function readStoreAsync(key) {
+  var sc = jdSharedCacheGet(key);
+  if (sc !== undefined) return normalizeStoreValue(sc);
   try {
     return await unwrapStoreValue(Widget.storage.get(key));
   } catch (e) {
@@ -3250,12 +3254,14 @@ function coerceGlobalParamsBlob(raw) {
 }
 
 function writeStore(key, value) {
+  jdSharedCacheSet(key, value);
   try {
     Widget.storage.set(key, value);
   } catch (e) {}
 }
 
 async function writeStoreAsync(key, value) {
+  jdSharedCacheSet(key, value);
   try {
     var ret = Widget.storage.set(key, value);
     if (isPromiseLike(ret)) await ret;
@@ -3265,6 +3271,7 @@ async function writeStoreAsync(key, value) {
 function globalParamStorageKeys(name) {
   var widgetId = WidgetMetadata && WidgetMetadata.id ? String(WidgetMetadata.id) : "forward.javdb";
   return [
+    "shared.params." + name,
     "javdb.global." + name,
     widgetId + ".global." + name,
     widgetId + ".globalParams." + name,
@@ -3552,12 +3559,14 @@ function persistGlobalParam(name, value) {
   value = normalizeStoreValue(value);
   if (!value) return;
   writeStore("javdb.global." + name, value);
+  try { writeStore("shared.params." + name, value); } catch (eShared) {}
 }
 
 async function persistGlobalParamAsync(name, value) {
   value = normalizeStoreValue(value);
   if (!value) return;
   writeStore("javdb.global." + name, value);
+  try { writeStore("shared.params." + name, value); } catch (eShared) {}
   await writeStoreAsync("javdb.global." + name, value);
 }
 
@@ -3665,6 +3674,451 @@ async function ensureGlobalParams(params) {
   }
   return params;
 }
+
+/* ===== module: 04-storage-cache-adapter.js ===== */
+
+/**
+ * JavDBStorage - javdb 存储适配器（模块版，供 javdb 模块构建系统使用）
+ *
+ * 作用：处理 javdb 特有的别名映射、参数归一化，委托给 SharedParamsCache
+ *
+ * 导出：window.JavDBStorage（供 javdb.js 直接使用）
+ *
+ * 加载顺序：shared-params.js -> 04-storage-cache-adapter.js -> javdb.js (打包时包含)
+ */
+
+(function (root, factory) {
+  'use strict';
+
+  var JavDBStorage = (function () {
+    // 依赖缓存中心
+    function getCache() {
+      // 内置 mini 缓存：直接读写 Widget.storage 的 shared.params.* 键
+      // 与「参数配置中心」模块（shared.params.config）共享同一套存储，不再依赖外部 shared-params.js 库
+      var PREFIX = 'shared.params.';
+      var ALL_KEYS = ['guangya_token', 'guangya_parent_id', 'javdb_username', 'javdb_password',
+        'magnet_min_video_mb', 'magnet_block_patterns', 'catemby_resolve_url', 'apiToken', 'locale'];
+      function normKey(k) { return PREFIX + String(k || '').trim(); }
+      function normVal(v) {
+        if (v === undefined || v === null) return null;
+        if (typeof v === 'string') { var t = v.trim(); return t === '' ? null : t; }
+        if (typeof v === 'number' || typeof v === 'boolean') return v;
+        if (typeof v === 'object') {
+          if (typeof v.value === 'string' && v.value.trim()) return v.value.trim();
+          if (typeof v.token === 'string' && v.token.trim()) return v.token.trim();
+          if (typeof v.refresh_token === 'string' && v.refresh_token.trim()) return v.refresh_token.trim();
+        }
+        return null;
+      }
+      function unwrap(v, cb) {
+        if (v && typeof v === 'object' && typeof v.then === 'function') { v.then(cb, function () { cb(null); }); }
+        else cb(v);
+      }
+      var mini = {
+        get: function (k, d) {
+          try {
+            if (Widget.sharedCache && typeof Widget.sharedCache.get === 'function') {
+              var sv = normVal(Widget.sharedCache.get('shared.params', k));
+              if (sv !== null && sv !== '') return sv;
+            }
+          } catch (eSC) {}
+          try {
+            var n = normVal(Widget.storage.get(normKey(k)));
+            return n !== null ? n : (d !== undefined ? d : null);
+          } catch (e) { return d !== undefined ? d : null; }
+        },
+        getAsync: function (k, d) {
+          return new Promise(function (resolve) {
+            try {
+              if (Widget.sharedCache && typeof Widget.sharedCache.get === 'function') {
+                var sv = normVal(Widget.sharedCache.get('shared.params', k));
+                if (sv !== null && sv !== '') { resolve(sv); return; }
+              }
+            } catch (eSC) {}
+            try {
+              unwrap(Widget.storage.get(normKey(k)), function (v) {
+                var n = normVal(v);
+                resolve(n !== null ? n : (d !== undefined ? d : null));
+              });
+            } catch (e) { resolve(d !== undefined ? d : null); }
+          });
+        },
+        set: function (k, v) {
+          try {
+            if (Widget.sharedCache && typeof Widget.sharedCache.set === 'function') {
+              Widget.sharedCache.set('shared.params', k, v === null || v === undefined ? '' : v);
+            }
+          } catch (eSC) {}
+          try { Widget.storage.set(normKey(k), v === null || v === undefined ? '' : v); } catch (e) {}
+          return Promise.resolve();
+        },
+        getAllAsync: function () {
+          return new Promise(function (resolve) {
+            var out = {}, pending = ALL_KEYS.length;
+            function done() { resolve(out); }
+            if (!pending) { done(); return; }
+            ALL_KEYS.forEach(function (k) {
+              mini.getAsync(k).then(function (v) {
+                if (v !== null && v !== '') out[k] = v;
+                if (--pending === 0) done();
+              });
+            });
+          });
+        }
+      };
+      return mini;
+    }
+
+    // ---------- 别名映射：javdb 历史字段名 -> 缓存标准键 ----------
+    var ALIAS_GROUPS = {
+      guangya_token: ['guangya_token', 'GUANGYA_REFRESH_TOKEN', 'guangya_refresh_token', 'guangyaRefreshToken', 'refresh_token', 'gy_token', 'guangyaToken'],
+      guangya_parent_id: ['guangya_parent_id', 'GUANGYA_PARENT_ID', 'guangyaParentId', 'gy_parent_id'],
+      javdb_username: ['javdb_username', 'javdb_email', 'email', 'username', 'account', 'user'],
+      javdb_password: ['javdb_password', 'password', 'passwd', 'pass'],
+      magnet_min_video_mb: ['magnet_min_video_mb', 'min_video_mb'],
+      magnet_block_patterns: ['magnet_block_patterns', 'block_patterns'],
+      apiToken: ['apiToken', 'token', 'jwt', 'auth_token', 'access_token'],
+      locale: ['locale']
+    };
+
+    // 缓存键（标准化后的键名）
+    var CACHE_KEYS = {
+      guangya_token: 'guangya_token',
+      guangya_parent_id: 'guangya_parent_id',
+      javdb_username: 'javdb_username',
+      javdb_password: 'javdb_password',
+      magnet_min_video_mb: 'magnet_min_video_mb',
+      magnet_block_patterns: 'magnet_block_patterns',
+      apiToken: 'apiToken',
+      locale: 'locale'
+    };
+
+    // ---------- 工具函数 ----------
+    function isPromiseLike(val) {
+      return !!(val && typeof val === 'object' && typeof val.then === 'function');
+    }
+
+    async function unwrap(val) {
+      if (isPromiseLike(val)) {
+        try { return await val; } catch (e) { return undefined; }
+      }
+      return val;
+    }
+
+    function normalize(val) {
+      if (val === undefined || val === null) return null;
+      if (typeof val === 'string') {
+        var t = val.trim();
+        return t === '' ? null : t;
+      }
+      if (typeof val === 'number' || typeof val === 'boolean') return val;
+      if (typeof val === 'object') {
+        if (typeof val.value === 'string' && val.value.trim()) return val.value.trim();
+        if (typeof val.token === 'string' && val.token.trim()) return val.token.trim();
+        if (typeof val.refresh_token === 'string' && val.refresh_token.trim()) return val.refresh_token.trim();
+      }
+      return null;
+    }
+
+    // 从任意对象按别名组提取首个有效值
+    function pickFromObject(obj, aliases) {
+      if (!obj || typeof obj !== 'object' || isPromiseLike(obj)) return null;
+      if (Array.isArray(obj)) {
+        for (var a = 0; a < aliases.length; a++) {
+          var want = String(aliases[a] || '');
+          if (!want) continue;
+          for (var i = 0; i < obj.length; i++) {
+            var item = obj[i];
+            if (!item || typeof item !== 'object') continue;
+            var name = String(item.name || item.key || item.id || '').trim();
+            if (name !== want) continue;
+            var val = item.value !== undefined ? item.value : item.val !== undefined ? item.val : item.data;
+            var norm = normalize(val);
+            if (norm !== null && norm !== '') return norm;
+          }
+        }
+        return null;
+      }
+      for (var j = 0; j < aliases.length; j++) {
+        var key = aliases[j];
+        if (obj[key] === undefined || obj[key] === null) continue;
+        var norm = normalize(obj[key]);
+        if (norm !== null && norm !== '') return norm;
+      }
+      return null;
+    }
+
+    // 从 Widget 全局参数获取（同步）
+    function getFromWidget(aliases) {
+      try {
+        if (typeof Widget.getGlobalParams === 'function') {
+          var all = Widget.getGlobalParams();
+          if (!isPromiseLike(all)) {
+            var val = pickFromObject(all, aliases);
+            if (val !== null) return val;
+          }
+        }
+        if (Widget.globalParams && !isPromiseLike(Widget.globalParams)) {
+          var val = pickFromObject(Widget.globalParams, aliases);
+          if (val !== null) return val;
+        }
+      } catch (e) {}
+      return null;
+    }
+
+    // 从 Widget 全局参数获取（异步）
+    async function getFromWidgetAsync(aliases) {
+      try {
+        if (typeof Widget.getGlobalParams === 'function') {
+          var all = Widget.getGlobalParams();
+          if (isPromiseLike(all)) all = await all;
+          var val = pickFromObject(all, aliases);
+          if (val !== null) return val;
+        }
+        var gp = Widget.globalParams;
+        if (isPromiseLike(gp)) gp = await gp;
+        var val = pickFromObject(gp, aliases);
+        if (val !== null) return val;
+      } catch (e) {}
+      return null;
+    }
+
+    // 扫描 gy.xxx 格式
+    function scanGyToken(text) {
+      var m = String(text || '').match(/gy\.[A-Za-z0-9_\-\.~+/=]{8,}/);
+      return m ? m[0] : '';
+    }
+
+    function extractFromUnknown(val) {
+      if (!val) return '';
+      var direct = normalize(val);
+      if (direct) return scanGyToken(direct) || direct;
+      if (typeof val === 'string') return scanGyToken(val);
+      if (typeof val !== 'object' || isPromiseLike(val)) return '';
+      for (var i = 0; i < ALIAS_GROUPS.guangya_token.length; i++) {
+        var key = ALIAS_GROUPS.guangya_token[i];
+        if (val[key] !== undefined && val[key] !== null) {
+          var norm = normalize(val[key]);
+          if (norm) return scanGyToken(norm) || norm;
+        }
+      }
+      try { return scanGyToken(JSON.stringify(val)); } catch (e) { return ''; }
+    }
+
+    // ========================= 公开 API =========================
+
+    /**
+     * 同步获取单个参数（仅内存/Widget）
+     * @param {string} canonicalName - 标准参数名 (如 'guangya_token')
+     * @param {Object} [params] - 传入参数对象
+     * @returns {*}
+     */
+    function getParamSync(canonicalName, params) {
+      var cache = getCache();
+      var aliases = ALIAS_GROUPS[canonicalName] || [canonicalName];
+
+      // 1. 传入参数
+      var fromParams = pickFromObject(params, aliases);
+      if (fromParams !== null) return fromParams;
+
+      // 2. Widget 全局参数
+      var fromWidget = getFromWidget(aliases);
+      if (fromWidget !== null) return fromWidget;
+
+      // 3. 缓存（同步，仅内存）
+      var cacheKey = CACHE_KEYS[canonicalName] || canonicalName;
+      return cache.get(cacheKey);
+    }
+
+    /**
+     * 异步获取单个参数（自动回退存储）
+     * @param {string} canonicalName
+     * @param {Object} [params]
+     * @returns {Promise<*>}
+     */
+    async function getParamAsync(canonicalName, params) {
+      var cache = getCache();
+      var aliases = ALIAS_GROUPS[canonicalName] || [canonicalName];
+
+      var fromParams = pickFromObject(params, aliases);
+      if (fromParams !== null) return fromParams;
+
+      var fromWidget = await getFromWidgetAsync(aliases);
+      if (fromWidget !== null) return fromWidget;
+
+      var cacheKey = CACHE_KEYS[canonicalName] || canonicalName;
+      return cache.getAsync(cacheKey);
+    }
+
+    /**
+     * 设置参数到缓存
+     * @param {string} canonicalName
+     * @param {*} value
+     * @returns {Promise<void>}
+     */
+    async function setParam(canonicalName, value) {
+      var cache = getCache();
+      var cacheKey = CACHE_KEYS[canonicalName] || canonicalName;
+      return cache.set(cacheKey, value);
+    }
+
+    /**
+     * 批量同步传入参数到缓存
+     * @param {Object} params
+     * @returns {Promise<void>}
+     */
+    async function syncAllParams(params) {
+      var cache = getCache();
+      params = params || {};
+      for (var canonicalName in ALIAS_GROUPS) {
+        if (!ALIAS_GROUPS.hasOwnProperty(canonicalName)) continue;
+        var aliases = ALIAS_GROUPS[canonicalName];
+        var val = pickFromObject(params, aliases);
+        if (val === null) val = getFromWidget(aliases);
+        if (val !== null) {
+          await setParam(canonicalName, val);
+        }
+      }
+    }
+
+    /**
+     * 确保所有全局参数就绪（主入口，供 handlers 调用）
+     * @param {Object} params
+     * @returns {Promise<Object>} 完整参数对象
+     */
+    async function ensureGlobalParams(params) {
+      var cache = getCache();
+      params = params || {};
+      if (isPromiseLike(params)) {
+        try { params = await params; } catch (e) { params = {}; }
+      }
+
+      // 1. 同步传入参数到缓存
+      await syncAllParams(params);
+
+      // 2. 从缓存获取完整参数集
+      var all = await cache.getAllAsync();
+
+      // 3. 合并：传入参数优先
+      var merged = {};
+      for (var k in all) if (all.hasOwnProperty(k)) merged[k] = all[k];
+      for (var pk in params) if (params.hasOwnProperty(pk)) {
+        var norm = normalize(params[pk]);
+        if (norm !== null) {
+          var ck = CACHE_KEYS[pk] || pk;
+          merged[ck] = norm;
+        }
+      }
+
+      // 4. 兼容别名字段
+      if (merged.javdb_username) {
+        merged.email = merged.javdb_username;
+        merged.username = merged.javdb_username;
+      }
+      if (merged.guangya_token) {
+        merged.guangya_refresh_token = merged.guangya_token;
+        merged.refresh_token = merged.guangya_token;
+      }
+
+      return merged;
+    }
+
+    /**
+     * 专用：解析光鸭 Token（带格式扫描、回退存储）
+     * @param {Object} params
+     * @returns {Promise<string>}
+     */
+    async function resolveGuangyaTokenAsync(params) {
+      var cache = getCache();
+      params = params || {};
+
+      // 1. 直接参数
+      var fromParams = pickFromObject(params, ALIAS_GROUPS.guangya_token);
+      if (fromParams) {
+        var token = scanGyToken(fromParams) || fromParams;
+        await setParam('guangya_token', token);
+        return token;
+      }
+
+      // 2. 缓存
+      var cached = await cache.getAsync('guangya_token');
+      if (cached) return cached;
+
+      // 3. Widget 全局参数深度扫描
+      try {
+        if (typeof Widget.getGlobalParams === 'function') {
+          var all = Widget.getGlobalParams();
+          if (isPromiseLike(all)) all = await all;
+          var extracted = extractFromUnknown(all);
+          if (extracted) { await setParam('guangya_token', extracted); return extracted; }
+        }
+        var gp = Widget.globalParams;
+        if (isPromiseLike(gp)) gp = await gp;
+        extracted = extractFromUnknown(gp);
+        if (extracted) { await setParam('guangya_token', extracted); return extracted; }
+      } catch (e) {}
+
+      return '';
+    }
+
+    // 同步版本（兼容旧代码）
+    function syncParams(params) {
+      params = params || {};
+      var out = {};
+      var cache = getCache();
+      for (var cn in ALIAS_GROUPS) {
+        if (!ALIAS_GROUPS.hasOwnProperty(cn)) continue;
+        var aliases = ALIAS_GROUPS[cn];
+        var val = pickFromObject(params, aliases);
+        if (val === null) val = getFromWidget(aliases);
+        if (val === null) val = cache.get(CACHE_KEYS[cn] || cn);
+        if (val !== null) out[cn] = val;
+      }
+      if (out.javdb_username) {
+        out.email = out.javdb_username;
+        out.username = out.javdb_username;
+      }
+      if (out.guangya_token) {
+        out.guangya_refresh_token = out.guangya_token;
+        out.refresh_token = out.guangya_token;
+      }
+      return Object.assign({}, params, out);
+    }
+
+    // ========================= 导出 =========================
+    return {
+      // 核心
+      getParamSync: getParamSync,
+      getParamAsync: getParamAsync,
+      setParam: setParam,
+      syncAllParams: syncAllParams,
+      ensureGlobalParams: ensureGlobalParams,
+      resolveGuangyaTokenAsync: resolveGuangyaTokenAsync,
+      syncParams: syncParams,
+
+      // 常量
+      ALIAS_GROUPS: ALIAS_GROUPS,
+      CACHE_KEYS: CACHE_KEYS,
+
+      // 工具
+      scanGyToken: scanGyToken,
+      extractFromUnknown: extractFromUnknown
+    };
+  })();
+
+  // ========================= 多环境导出 =========================
+  if (typeof exports === 'object' && typeof module !== 'undefined') {
+    module.exports = JavDBStorage;
+    module.exports.default = JavDBStorage;
+  }
+  if (typeof define === 'function' && define.amd) {
+    define('javdb-storage-adapter', ['shared-params-cache'], function () { return JavDBStorage; });
+  }
+  if (typeof window !== 'undefined') window.JavDBStorage = JavDBStorage;
+  if (typeof self !== 'undefined') self.JavDBStorage = JavDBStorage;
+  if (typeof globalThis !== 'undefined') globalThis.JavDBStorage = JavDBStorage;
+
+})(typeof self !== 'undefined' ? self : this);
 
 /* ===== module: 05-category-path.js ===== */
 
@@ -5121,8 +5575,14 @@ function getGuangyaConfigFromStore(params) {
     guangya_parent_id: parentId,
     magnet_filter: "1",
     magnet_video_only: "1",
-    magnet_min_video_mb: readStore("javdb.global.magnet_min_video_mb") || "0",
-    magnet_block_patterns: readStore("javdb.global.magnet_block_patterns") || "",
+    magnet_min_video_mb:
+      readStore("shared.params.magnet_min_video_mb") ||
+      readStore("javdb.global.magnet_min_video_mb") ||
+      "0",
+    magnet_block_patterns:
+      readStore("shared.params.magnet_block_patterns") ||
+      readStore("javdb.global.magnet_block_patterns") ||
+      "",
   };
 }
 
@@ -5139,8 +5599,12 @@ async function getGuangyaConfig(params) {
     magnet_filter: "1",
     magnet_video_only: "1",
     magnet_min_video_mb:
-      (await readStoreAsync("javdb.global.magnet_min_video_mb")) || readStore("javdb.global.magnet_min_video_mb") || "0",
+      readStore("shared.params.magnet_min_video_mb") ||
+      (await readStoreAsync("javdb.global.magnet_min_video_mb")) ||
+      readStore("javdb.global.magnet_min_video_mb") ||
+      "0",
     magnet_block_patterns:
+      readStore("shared.params.magnet_block_patterns") ||
       (await readStoreAsync("javdb.global.magnet_block_patterns")) ||
       readStore("javdb.global.magnet_block_patterns") ||
       "",
