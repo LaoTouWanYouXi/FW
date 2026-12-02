@@ -87,11 +87,16 @@
  * - 根因：类别 HTML 本身带番号+封面，但每次仍打一次 /api/cards?w=24个id
  *   补齐（实测 10s+，超时即 HTTP 0）；且反代请求 25s 超时太紧。
  * - 修复：本页条目都有封面时跳过 /api/cards 补齐；反代 GET 超时放宽到 45s。
+ * 2026.12.02 / 1.1.3 — 类别列表补标题与日期
+ * - 实测卡片结构：标题在 <h3 lang="ja">，日期在 work-card-bottom 的 span
+ *   （如 2026-12-01），alt 里只有番号——此前列表只剩番号。
+ * - parseGenreWorkCards 提取 h3 标题 + work-card-bottom 日期；
+ *   needEnrich 改为缺封面或缺标题才调 /api/cards；日期进 releaseDate 与描述。
  */
 WidgetMetadata = {
   id: "javverse.catalog", // 保持不变，避免已订阅用户失效；站点已换成 javcosmos
   title: "JAV Cosmos",
-  version: "1.1.2",
+  version: "1.1.3",
   requiredVersion: "0.0.1",
   description:
     "JAV Cosmos：作品池 / 抽一部 / 千级类别（直连）/ 详情加速（门禁复用 + HTML/磁力并行）/ 光鸭按目录转存。站点在线流含私有 HLS Token，外置播放器不可播故不返回播放源。",
@@ -1838,11 +1843,21 @@ function parseGenreWorkCards(html) {
     var src = "";
     var sm = inner.match(/src="(https?:\/\/[^"]+)"/i);
     if (sm) src = cleanImage(sm[1]);
+    // 1.1.3：卡片自带标题（h3，日文/中文原题）与日期（work-card-bottom span），
+    // alt 里只有番号；优先用 h3，缺了再退回 alt 尾巴
+    var h3 = inner.match(/<h3\b[^>]*>([\s\S]*?)<\/h3>/i);
+    if (h3) {
+      var h3t = getText(h3[1]);
+      if (h3t) title = h3t;
+    }
+    var dm = inner.match(/work-card-bottom[\s\S]{0,120}?<span[^>]*>([^<]{6,20})<\/span>/i);
+    var date = dm ? getText(dm[1]) : "";
     items.push({
       workId: workId,
       code: code,
       title: title || code || "作品 " + workId,
       coverUrl: src,
+      releaseDate: date,
       playable: playable,
     });
   }
@@ -2084,9 +2099,9 @@ async function loadGenreWorks(params) {
     var size = pageSize(params);
     // 先切页再补齐：只对本页将展示的 size 条调 /api/cards（原先固定 enrich 48 条）
     var shown = cards.slice(0, size);
-    // 1.1.2 提速：类别页 HTML 本来就带番号和封面，仅当本页有缺封面的条目
-    // 才调 /api/cards 补齐（该请求实测 10s+，是列表加载慢的主因之一）
-    var needEnrich = shown.some(function (c) { return !c.coverUrl; });
+    // 1.1.2 提速：类别页 HTML 本来就带番号/封面/标题/日期，仅当本页有缺封面
+    // 或缺标题的条目才调 /api/cards 补齐（该请求实测 10s+，是列表加载慢的主因之一）
+    var needEnrich = shown.some(function (c) { return !c.coverUrl || !c.title; });
     if (needEnrich) {
       try {
       var batch = await fetchCardsBatch(
@@ -2110,13 +2125,17 @@ async function loadGenreWorks(params) {
     var items = [];
     for (var j = 0; j < shown.length; j++) {
       var row = shown[j];
+      var desc = "类别: " + genreTitleById(genreId);
+      // 1.1.3：卡片自带的发行日期放进描述（原来只有类别名）
+      if (row.releaseDate) desc = row.releaseDate + " · " + desc;
       items.push(
         toVideoItem({
           workId: row.workId,
           code: row.code,
           title: row.title || row.code || "作品 " + row.workId,
           coverUrl: row.coverUrl,
-          description: "类别: " + genreTitleById(genreId),
+          releaseDate: row.releaseDate || undefined,
+          description: desc,
         })
       );
     }
