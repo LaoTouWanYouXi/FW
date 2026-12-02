@@ -15,7 +15,7 @@ WidgetMetadata = {
   requiredVersion: "0.0.1",
   site: "https://www.guangyapan.com",
   detailCacheDuration: 300,
-
+  iconUrl:'https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/03CNSoft\/guangya.png',
   globalParams: [],
 
   search: {
