@@ -43,11 +43,19 @@
  * - 429 按 Retry-After 退避（默认 120s），与 403 同走硬拦截冷却；
  *   代理 Worker 已去掉，不再有代理模式重试
  * - 详情仍并行拉 HTML+磁力，但 probe 只做一次且 10 分钟内复用结果
+ * 2026.12.02 / 1.0.6 — 修复「类别分类无法正常加载数据」
+ * - 根因：详情页每次都会打 /api/works/{id}/magnets（匿名实测必 403），
+ *   fetchJson 对 403 统一 markHardBlock(90s) 全局冷却；fetchMagnets 虽然吞掉
+ *   异常继续走 Sukebei 兜底，但冷却已被误触发。之后 90 秒内请求类别页时，
+ *   fetchHtml/fetchGenreRsc 命中 inHardBlockBackoff() 直接快速失败（跳过门禁
+ *   重试），类别必然报「直连被 Cloudflare 拦截」。
+ * - 修复：fetchJson 新增 opt.expected403——预期会被拦的探测请求 403 时直接
+ *   抛错，不写全局冷却、不再试门禁；磁力调用已标记 expected403。
  */
 WidgetMetadata = {
   id: "javverse.catalog", // 保持不变，避免已订阅用户失效；站点已换成 javcosmos
   title: "JAV Cosmos",
-  version: "1.0.5",
+  version: "1.0.6",
   requiredVersion: "0.0.1",
   description:
     "JAV Cosmos：作品池 / 抽一部 / 千级类别（直连）/ 详情加速（门禁复用 + HTML/磁力并行）/ 光鸭按目录转存。站点在线流含私有 HLS Token，外置播放器不可播故不返回播放源。",
@@ -940,7 +948,14 @@ async function fetchJson(pathOrUrl, opt) {
       ? await safePost(url, opt.body == null ? {} : opt.body, headers)
       : await safeGet(url, headers);
 
+  // 1.0.6 修复：磁力接口 /api/works/{id}/magnets 匿名必 403（已实测），
+  // 此前它的 403 会触发全局 markHardBlock 冷却 90 秒，导致之后点「类别」
+  // 直接快速失败（跳过门禁重试），表现为「类别分类无法正常加载数据」。
+  // 现在预期 403 的探测请求（opt.expected403）不再写全局冷却，也不浪费门禁请求。
   if (isBlockedResponse(got)) {
+    if (opt.expected403) {
+      throw got.error || new Error("expected 403: " + url);
+    }
     // 冷却期内快速失败：被拦时不再「门禁+重试」，避免每次调用放大成 3-4 个请求
     if (inHardBlockBackoff()) {
       throw new Error(
@@ -1486,6 +1501,8 @@ async function fetchMagnets(workId) {
   try {
     var json = await fetchJson("/api/works/" + encodeURIComponent(workId) + "/magnets", {
       referer: SITE + "/work/" + workId,
+      // 该接口匿名必 403（实测确认），属预期失败：不触发全局拦截冷却、不再试门禁
+      expected403: true,
     });
     // 响应结构未核实过（匿名测到 403，没见过真 JSON）：兼容多种包法与字段名
     var list = null;
