@@ -83,11 +83,15 @@
  * - 新增 persistGateCookies/storedGateCookies：门禁成功后把签发 Cookie
  *   落 storage（jc.gate.cookies.v1，30 天），mergeCookieJar 自动带上。
  * - 路径候选按用户确认改回 /genre/{id} 优先、/genres?genre 备选。
+ * 2026.12.02 / 1.1.2 — 列表提速（用户反馈 2 分钟+ / HTTP 0）
+ * - 根因：类别 HTML 本身带番号+封面，但每次仍打一次 /api/cards?w=24个id
+ *   补齐（实测 10s+，超时即 HTTP 0）；且反代请求 25s 超时太紧。
+ * - 修复：本页条目都有封面时跳过 /api/cards 补齐；反代 GET 超时放宽到 45s。
  */
 WidgetMetadata = {
   id: "javverse.catalog", // 保持不变，避免已订阅用户失效；站点已换成 javcosmos
   title: "JAV Cosmos",
-  version: "1.1.1",
+  version: "1.1.2",
   requiredVersion: "0.0.1",
   description:
     "JAV Cosmos：作品池 / 抽一部 / 千级类别（直连）/ 详情加速（门禁复用 + HTML/磁力并行）/ 光鸭按目录转存。站点在线流含私有 HLS Token，外置播放器不可播故不返回播放源。",
@@ -741,10 +745,11 @@ async function safeGetViaProxy(path, headers) {
   var base = getHtmlProxyBase();
   if (!base) return null;
   var url = base + path;
-  var got = await safeGet(url, headers);
+  // 1.1.2：门禁往返 + 整页 HTML 较重，25s 默认超时会掐成 HTTP 0，放宽到 45s
+  var got = await safeGet(url, headers, { timeout: 45000 });
   if (isBlockedResponse(got)) {
     // 反代也被拦时重试一次（Worker 冷启动偶发）
-    got = await safeGet(url, headers);
+    got = await safeGet(url, headers, { timeout: 45000 });
   }
   console.log("[javcosmos] via proxy:", path, "status=", got.status);
   return got;
@@ -2079,7 +2084,11 @@ async function loadGenreWorks(params) {
     var size = pageSize(params);
     // 先切页再补齐：只对本页将展示的 size 条调 /api/cards（原先固定 enrich 48 条）
     var shown = cards.slice(0, size);
-    try {
+    // 1.1.2 提速：类别页 HTML 本来就带番号和封面，仅当本页有缺封面的条目
+    // 才调 /api/cards 补齐（该请求实测 10s+，是列表加载慢的主因之一）
+    var needEnrich = shown.some(function (c) { return !c.coverUrl; });
+    if (needEnrich) {
+      try {
       var batch = await fetchCardsBatch(
         shown.map(function (c) {
           return c.workId;
@@ -2095,6 +2104,7 @@ async function loadGenreWorks(params) {
       }
     } catch (e3) {
       console.log("[javcosmos] genre cards enrich skip:", (e3 && e3.message) || e3);
+    }
     }
 
     var items = [];
