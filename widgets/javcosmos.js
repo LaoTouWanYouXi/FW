@@ -51,11 +51,35 @@
  *   重试），类别必然报「直连被 Cloudflare 拦截」。
  * - 修复：fetchJson 新增 opt.expected403——预期会被拦的探测请求 403 时直接
  *   抛错，不写全局冷却、不再试门禁；磁力调用已标记 expected403。
+ * 2026.12.02 / 1.0.7 — 类别页仍加载失败，改请求通道
+ * - 实测复核：/genre/{id} 路径存在且格式正确（瞎猜路径 404，/genre 403）；
+ *   详情 /work 同样 403 门禁但 rex 内能过，说明 /genre 门禁更严。
+ * - fetchGenreHtmlCards / fetchGenreRsc 改三级兜底：直连 → 门禁+重试 →
+ *   强制 WebView（safeGet requiresWebView，走真浏览器上下文）；
+ * - 失败报错带上最后 HTTP 状态码，便于继续定位。
+ * 2026.12.02 / 1.0.8 — 门禁协议按站内 JS 实测修正（类别修复的关键）
+ * - 用户回传请求轨迹：POST /_browse/gate 在 rex 内也 403 → 门禁根本没过。
+ *   拉主页源码找到站内真实门禁调用：
+ *   fetch("/_browse/gate",{method:"POST",headers:{"x-site-gate":"1"},
+ *   credentials:"same-origin"}) —— 只有 x-site-gate: 1 头、无特殊 body。
+ *   模块此前用 x-jv-gate/x-jc-gate + Content-Type: text/plain（旧站猜测值），
+ *   后端不认，门禁必 403，site-gate=1 Cookie 因此无效，类别页必 403。
+ * - softBrowseGate 头改为 x-site-gate: 1；去掉实测 404 的 /zh-CN/genre 候选路径。
+ * 2026.12.02 / 1.0.9 — 类别路径按用户指正改为 /genres
+ * - 用户指正实际分类页是 https://javcosmos.com/genres（类别索引+筛选同页）。
+ *   列表候选改为 /genres?genre={id} → /genres?id={id} → /genre/{id}（备选）；
+ *   RSC 回退同步走 /genres?genre={id}&_rsc=…，Next-Url 与之一致。
+ * 2026.12.02 / 1.1.0 — 用户确认 /genre/{id} 路径正确但仍 403：WAF 拦 App 原生
+ *   请求指纹，requiresWebView 选项 rex 实测不生效（轨迹中无该请求），真浏览器
+ *   门禁 JS 又无法在沙箱里跑。加回可选 HTML 反代通道（1.0.1 删过）：
+ *   - 新增全局参数 html_proxy_base（选填，Cloudflare Worker 透传地址，落 storage）；
+ *   - 类别 HTML/RSC 优先走反代，未配置则行为不变（直连→门禁→重试）；
+ *   - 备选路径阶梯保留 /genres?genre → /genres?id → /genre/{id}。
  */
 WidgetMetadata = {
   id: "javverse.catalog", // 保持不变，避免已订阅用户失效；站点已换成 javcosmos
   title: "JAV Cosmos",
-  version: "1.0.6",
+  version: "1.1.0",
   requiredVersion: "0.0.1",
   description:
     "JAV Cosmos：作品池 / 抽一部 / 千级类别（直连）/ 详情加速（门禁复用 + HTML/磁力并行）/ 光鸭按目录转存。站点在线流含私有 HLS Token，外置播放器不可播故不返回播放源。",
@@ -71,6 +95,13 @@ WidgetMetadata = {
       type: "input",
       value: "400",
       description: "两次站点请求最小间隔，防风控；0=不节流，默认 400ms。被 429/403 后会自动延长冷却，不用手动调大",
+    },
+    {
+      name: "html_proxy_base",
+      title: "HTML 反代地址（选填）",
+      type: "input",
+      value: "",
+      description: "选填。站点 WAF 会拦 App 的原生请求（类别页 403 主因），填你的 Cloudflare Worker 反代地址（如 https://xxx.workers.dev）后，类别/详情走反代过验证；留空=全部直连",
     },
     {
       name: "page_size",
@@ -666,6 +697,40 @@ function requestMinIntervalMs() {
   return Math.max(0, Math.min(5000, Math.floor(n)));
 }
 
+/** 1.1.0：读用户选填的 HTML 反代地址（Cloudflare Worker 透传）。
+ *  站点 WAF 拦 App 原生请求（类别页 403 主因），反代从 Cloudflare 边缘回源可过。 */
+function getHtmlProxyBase() {
+  var raw = "";
+  try {
+    raw = getText(lastRequestParams && lastRequestParams.globalParams && lastRequestParams.globalParams.html_proxy_base) || "";
+  } catch (e) {}
+  if (!raw) {
+    try {
+      raw = getText(Widget.storage && Widget.storage.get("jc.html_proxy_base")) || "";
+    } catch (e2) {}
+  }
+  // 参数里有值就落到 storage，之后不依赖参数上下文
+  if (raw && Widget.storage && typeof Widget.storage.set === "function") {
+    try { Widget.storage.set("jc.html_proxy_base", raw); } catch (e3) {}
+  }
+  if (!/^https?:\/\//i.test(raw)) return "";
+  return raw.replace(/\/+$/, "");
+}
+
+/** 反代 GET：把站点路径拼到反代域名后透传；未配置反代返回 null（调用方走直连） */
+async function safeGetViaProxy(path, headers) {
+  var base = getHtmlProxyBase();
+  if (!base) return null;
+  var url = base + path;
+  var got = await safeGet(url, headers);
+  if (isBlockedResponse(got)) {
+    // 反代也被拦时重试一次（Worker 冷启动偶发）
+    got = await safeGet(url, headers);
+  }
+  console.log("[javcosmos] via proxy:", path, "status=", got.status);
+  return got;
+}
+
 function throttleOriginRequest() {
   var interval = requestMinIntervalMs();
   var run = _throttleChain.then(function () {
@@ -884,10 +949,12 @@ async function softBrowseGate(force) {
     return !!(_gateState.at && Date.now() - _gateState.at < GATE_TTL_MS);
   }
   _gateState.inflight = (async function () {
+    // 1.0.8 修复：站内主页 JS 实测的门禁协议是
+    //   fetch("/_browse/gate",{method:"POST",headers:{"x-site-gate":"1"},credentials:"same-origin"})
+    // 只带 x-site-gate: 1 头、无特殊 body；此前的 x-jv-gate/x-jc-gate +
+    // Content-Type: text/plain 是旧站猜测值，站点后端不认，门禁必 403。
     var headers = apiHeaders({
-      "x-jv-gate": "1",
-      "x-jc-gate": "1",
-      "Content-Type": "text/plain;charset=UTF-8",
+      "x-site-gate": "1",
       Referer: SITE + "/",
     });
     // 先普通请求（快）；失败/403 再 WebView（慢）
@@ -1087,32 +1154,50 @@ function parseGenreRscPayload(text) {
 }
 
 function buildGenreRscPath(genreId, page) {
+  // 1.0.9：RSC 也走 /genres 主路径（与列表页同源），_rsc 是 Next 客户端导航参数
   var parts = ["_rsc=" + Date.now().toString(36)];
   if (page > 1) parts.unshift("page=" + page);
-  return "/genre/" + encodeURIComponent(genreId) + "?" + parts.join("&");
+  return "/genres?genre=" + encodeURIComponent(genreId) + "&" + parts.join("&");
 }
 
 function genrePathCandidates(genreId, page) {
+  // 1.1.0：用户确认真实路径是 /genre/{id}（如 /genre/4111），403 是 WAF 拦
+  // 请求上下文而非路径错误；/genres?genre 作备选（万一站点调整）
   var id = encodeURIComponent(genreId);
-  var q = page > 1 ? "?page=" + page : "";
-  return ["/genre/" + id + q, "/zh-CN/genre/" + id + q];
+  var pq = page > 1 ? "&page=" + page : "";
+  return [
+    "/genre/" + id + (page > 1 ? "?page=" + page : ""),
+    "/genres?genre=" + id + pq,
+  ];
 }
 
 async function fetchGenreRsc(genreId, page) {
-  // 1.0.1：直连取 RSC（Next.js 客户端导航同款），不再走代理 Worker；
-  // 403 时走一次 WebView 门禁再试（与 fetchHtml 同款逻辑）
+  // 1.0.7：直连 → 门禁+重试 → 强制 WebView 逐级兜底（类别页 403 门禁
+  // 之外更严，实测详情 /work 能过而 /genre 过不去，最后用 requiresWebView
+  // 让请求走真浏览器上下文）
   var path = buildGenreRscPath(genreId, page);
   var url = SITE + path;
-  var nextUrl = "/genre/" + encodeURIComponent(genreId);
+  // Next-Url 必须与请求路径一致，指向 /genre 会返回空壳 RSC（无 workId）
+  var nextUrl = "/genres?genre=" + encodeURIComponent(genreId);
+  var hdrs = rscHeaders(SITE + "/", nextUrl);
   try {
-    var got = await safeGet(url, rscHeaders(SITE + "/", nextUrl));
+    var got = await safeGetViaProxy(path, hdrs);
+    if (!got) got = await safeGet(url, hdrs);
     if (isBlockedResponse(got)) {
       if (!inHardBlockBackoff() && (await softBrowseGate(true))) {
-        got = await safeGet(url, rscHeaders(SITE + "/", nextUrl));
+        got = await safeGet(url, hdrs);
       }
     }
     var body = typeof got.body === "string" ? got.body : String(got.body || "");
-    if (!body || body.length < 80 || body.indexOf("workId") === -1) return null;
+    if ((!body || body.indexOf("workId") === -1) && isBlockedResponse(got)) {
+      // 最后兜底：强制 WebView 直取
+      got = await safeGet(url, hdrs, { requiresWebView: true });
+      body = typeof got.body === "string" ? got.body : String(got.body || "");
+    }
+    if (!body || body.length < 80 || body.indexOf("workId") === -1) {
+      console.log("[javcosmos] genre RSC no payload, status=", got.status);
+      return null;
+    }
     var items = parseGenreRscPayload(body);
     return items.length ? items : null;
   } catch (e) {
@@ -1689,10 +1774,11 @@ function parseGenreWorkCards(html) {
   return items;
 }
 
+var _genreLastStatus = 0;
+
 async function fetchGenreHtmlCards(genreId, page) {
-  // 1.0.1：类别页缓存 30 分钟；代理 Worker 已去掉，改为直连拉 HTML
-  // （403 时 fetchHtml 会走 WebView 门禁重试一次）
   var _genreCacheKey = "jc.genre." + genreId + "." + page;
+  _genreLastStatus = 0;
   try {
     var _raw = Widget.storage && Widget.storage.get(_genreCacheKey);
     if (_raw) {
@@ -1700,26 +1786,52 @@ async function fetchGenreHtmlCards(genreId, page) {
       if (_obj && Array.isArray(_obj.items) && Date.now() - Number(_obj.at || 0) < 30 * 60 * 1000) return _obj.items;
     }
   } catch (e) {}
-  // 直连：先打主路径，失败再试 /zh-CN/ 前缀路径
+  // 直连：先打主路径，失败再试 /zh-CN/ 前缀路径；每条路径
+  // 直连 → 门禁+重试 → 强制 WebView 三级兜底（1.0.7）
   var paths = genrePathCandidates(genreId, page);
   var best = [];
-  for (var j = 0; j < paths.length; j++) {
+    for (var j = 0; j < paths.length; j++) {
     try {
-      var html = await fetchHtml(paths[j], SITE + "/");
-      var htmlCards = parseGenreWorkCards(html);
-      if (!htmlCards.length && html.indexOf("workId") !== -1) {
-        htmlCards = parseGenreRscPayload(html);
+      var html = null;
+      // 1.1.0：配置了反代先走反代（Worker 从 CF 边缘回源，过 WAF）
+      var got = await safeGetViaProxy(paths[j], htmlHeaders(SITE + "/"));
+      if (!got) got = await safeGet(SITE + paths[j], htmlHeaders(SITE + "/"));
+      _genreLastStatus = got.status || _genreLastStatus;
+      if (!isBlockedResponse(got)) {
+        html = typeof got.body === "string" ? got.body : "";
+      } else {
+        if (!inHardBlockBackoff() && (await softBrowseGate(true))) {
+          got = await safeGet(SITE + paths[j], htmlHeaders(SITE + "/"));
+          _genreLastStatus = got.status || _genreLastStatus;
+        }
+        if (!isBlockedResponse(got)) {
+          html = typeof got.body === "string" ? got.body : "";
+        } else {
+          // 最后兜底：强制 WebView 直取（走真浏览器上下文，绕过指纹拦截）
+          got = await safeGet(SITE + paths[j], htmlHeaders(SITE + "/"), { requiresWebView: true });
+          _genreLastStatus = got.status || _genreLastStatus;
+          if (!isBlockedResponse(got)) {
+            html = typeof got.body === "string" ? got.body : "";
+          }
+        }
       }
-      if (htmlCards.length > best.length) best = htmlCards;
-      // 拿到 ≥1 张即收手：末页/小类目本来就可能只有几条，不再换路径重打
-      if (best.length > 0) {
-        try { Widget.storage.set(_genreCacheKey, JSON.stringify({ at: Date.now(), items: best })); } catch (e4) {}
-        return best;
+      if (html) {
+        var htmlCards = parseGenreWorkCards(html);
+        if (!htmlCards.length && html.indexOf("workId") !== -1) {
+          htmlCards = parseGenreRscPayload(html);
+        }
+        if (htmlCards.length > best.length) best = htmlCards;
+        // 拿到 ≥1 张即收手：末页/小类目本来就可能只有几条，不再换路径重打
+        if (best.length > 0) {
+          try { Widget.storage.set(_genreCacheKey, JSON.stringify({ at: Date.now(), items: best })); } catch (e4) {}
+          return best;
+        }
       }
     } catch (e3) {
       console.log("[javcosmos] genre direct skip:", paths[j], (e3 && e3.message) || e3);
     }
   }
+  console.log("[javcosmos] genre all paths failed, lastStatus=", _genreLastStatus);
   return best.length ? best : null;
 }
 
@@ -1872,7 +1984,9 @@ async function loadGenreWorks(params) {
           genreTitleById(genreId) +
           ") 第 " +
           page +
-          " 页直连加载失败（代理 Worker 已去掉）。直连被 Cloudflare 拦截（HTTP 403），等拦截冷却过去再试。"
+          " 页加载失败（已试直连/门禁/强制 WebView 三级）。最后状态 HTTP " +
+          _genreLastStatus +
+          "。若持续失败请把此提示发我排查。"
       );
     }
 
