@@ -75,11 +75,19 @@
  *   - 新增全局参数 html_proxy_base（选填，Cloudflare Worker 透传地址，落 storage）；
  *   - 类别 HTML/RSC 优先走反代，未配置则行为不变（直连→门禁→重试）；
  *   - 备选路径阶梯保留 /genres?genre → /genres?id → /genre/{id}。
+ * 2026.12.02 / 1.1.1 — 用户部署 Worker 实测打通，补 Cookie 持久化
+ * - 经 Worker 实测：POST /_browse/gate（x-site-gate: 1）→ 204 并签发
+ *   site-gate=1 + __Host-site-gate(JWT) + __Host-site-browse(JWT)；
+ *   三者齐带时 GET /genre/4111 → 200（48 workId，384 work-card）。
+ *   只带 site-gate=1 仍 403。
+ * - 新增 persistGateCookies/storedGateCookies：门禁成功后把签发 Cookie
+ *   落 storage（jc.gate.cookies.v1，30 天），mergeCookieJar 自动带上。
+ * - 路径候选按用户确认改回 /genre/{id} 优先、/genres?genre 备选。
  */
 WidgetMetadata = {
   id: "javverse.catalog", // 保持不变，避免已订阅用户失效；站点已换成 javcosmos
   title: "JAV Cosmos",
-  version: "1.1.0",
+  version: "1.1.1",
   requiredVersion: "0.0.1",
   description:
     "JAV Cosmos：作品池 / 抽一部 / 千级类别（直连）/ 详情加速（门禁复用 + HTML/磁力并行）/ 光鸭按目录转存。站点在线流含私有 HLS Token，外置播放器不可播故不返回播放源。",
@@ -678,6 +686,14 @@ function mergeCookieJar(extra) {
       });
   }
   eat(extra);
+  // 1.1.1：带上门禁签发的持久化 Cookie（site-gate=1 + JWT），实测缺 JWT 类别页 403
+  var gate = storedGateCookies();
+  if (gate) {
+    for (var gk in gate) {
+      if (gk === "__at" || !gk) continue;
+      if (!map[gk]) map[gk] = gate[gk];
+    }
+  }
   if (!map["site-gate"]) map["site-gate"] = "1";
   var out = [];
   for (var k in map) {
@@ -702,7 +718,10 @@ function requestMinIntervalMs() {
 function getHtmlProxyBase() {
   var raw = "";
   try {
-    raw = getText(lastRequestParams && lastRequestParams.globalParams && lastRequestParams.globalParams.html_proxy_base) || "";
+    var gp = lastRequestParams && lastRequestParams.globalParams;
+    raw = getText(gp && gp.html_proxy_base) ||
+      // 验证站/部分宿主把全局参数平铺在顶层
+      getText(lastRequestParams && lastRequestParams.html_proxy_base) || "";
   } catch (e) {}
   if (!raw) {
     try {
@@ -787,6 +806,71 @@ function htmlHeaders(referer) {
 function responseStatus(res) {
   if (!res || typeof res !== "object") return 0;
   return Number(res.status || res.statusCode || res.code || 0) || 0;
+}
+
+/** 1.1.1：读响应头（大小写不敏感；set-cookie 可能是数组） */
+function responseHeader(res, name) {
+  try {
+    var h = (res && (res.headers || res.header || res.responseHeaders)) || {};
+    var lower = String(name).toLowerCase();
+    var out = "";
+    for (var k in h) {
+      if (!Object.prototype.hasOwnProperty.call(h, k)) continue;
+      if (String(k).toLowerCase() !== lower) continue;
+      var v = h[k];
+      if (Array.isArray(v)) out += (out ? "\n" : "") + v.join("\n");
+      else out += (out ? "\n" : "") + String(v);
+    }
+    return out;
+  } catch (e) {
+    return "";
+  }
+}
+
+/** 1.1.1：从门禁 204 响应里提取签发的 Cookie 并落 storage。
+ *  实测（经 Worker 门禁）：签发 site-gate=1 + __Host-site-gate(JWT) +
+ *  __Host-site-browse(JWT)，三者齐带类别页才 200。 */
+function persistGateCookies(res) {
+  try {
+    var raw = responseHeader(res, "set-cookie");
+    if (!raw) return;
+    var got = {};
+    String(raw).split("\n").forEach(function (line) {
+      var pair = String(line).split(";")[0];
+      var i = pair.indexOf("=");
+      if (i <= 0) return;
+      var k = pair.slice(0, i).trim();
+      var v = pair.slice(i + 1).trim();
+      if (!k || !v) return;
+      if (/^(site-gate|__Host-site-gate|__Host-site-browse|__Host-site-browse|__Secure-site-gate|__Secure-site-browse)$/i.test(k)) {
+        got[k] = v;
+      }
+    });
+    if (!Object.keys(got).length) return;
+    var prev = {};
+    try {
+      var oldRaw = Widget.storage && Widget.storage.get("jc.gate.cookies.v1");
+      if (oldRaw) prev = typeof oldRaw === "string" ? JSON.parse(oldRaw) : oldRaw;
+    } catch (e2) {}
+    for (var kk in got) prev[kk] = got[kk];
+    prev.__at = Date.now();
+    if (Widget.storage && typeof Widget.storage.set === "function") {
+      Widget.storage.set("jc.gate.cookies.v1", JSON.stringify(prev));
+    }
+  } catch (e3) {}
+}
+
+/** 1.1.1：读持久化的门禁 Cookie（30 天内有效） */
+function storedGateCookies() {
+  try {
+    var raw = Widget.storage && Widget.storage.get("jc.gate.cookies.v1");
+    if (!raw) return null;
+    var obj = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (!obj || Date.now() - Number(obj.__at || 0) > 30 * 24 * 3600 * 1000) return null;
+    return obj;
+  } catch (e) {
+    return null;
+  }
 }
 
 function responseBody(res) {
@@ -977,6 +1061,8 @@ async function softBrowseGate(force) {
       )
     ) {
       _gateState.at = Date.now();
+      // 1.1.1：门禁 204 会签发 site-gate=1 + JWT Cookie，落 storage 供后续请求带
+      persistGateCookies(got.res);
     }
   })();
   try {
