@@ -92,11 +92,17 @@
  *   （如 2026-12-01），alt 里只有番号——此前列表只剩番号。
  * - parseGenreWorkCards 提取 h3 标题 + work-card-bottom 日期；
  *   needEnrich 改为缺封面或缺标题才调 /api/cards；日期进 releaseDate 与描述。
+ * 2026.12.04 / 1.1.4 — 修复聚合按番号取详情返回 null（分类作品）
+ * - 实测：聚合模块只传番号 id（jv:code:xxx）时，loadDetail 反查 workId 只靠
+ *   200 条 random-pool，分类作品不在池里 → 返回 null，其他资源模块无法聚合。
+ * - 站内搜索页 /search?q=<番号> 实测 200 且结果含 /work/<id>（经反代可达）。
+ * - 新增 resolveWorkIdByCode：搜索页取候选 workId，逐个用 /api/cards 校验
+ *   番号一致才采纳；命中后再走正常详情流程（id=番号）。
  */
 WidgetMetadata = {
   id: "javverse.catalog", // 保持不变，避免已订阅用户失效；站点已换成 javcosmos
   title: "JAV Cosmos",
-  version: "1.1.3",
+  version: "1.1.4",
   requiredVersion: "0.0.1",
   description:
     "JAV Cosmos：作品池 / 抽一部 / 千级类别（直连）/ 详情加速（门禁复用 + HTML/磁力并行）/ 光鸭按目录转存。站点在线流含私有 HLS Token，外置播放器不可播故不返回播放源。",
@@ -2187,8 +2193,46 @@ async function loadMagnetDetail(owned, params) {
   };
 }
 
-async function loadDetail(link, params) {
+/** 1.1.4：按番号反查 workId（聚合模块只传番号 id 时的详情解析）。
+ *  站内搜索页 /search?q=<番号> 实测 200 且结果含 /work/<id> 链接；
+ *  经反代拉取，逐个候选用 /api/cards 校验番号一致才采纳（防模糊匹配）。 */
+async function resolveWorkIdByCode(code) {
+  code = normalizeCode(code);
+  if (!code) return "";
   try {
+    var path = "/search?q=" + encodeURIComponent(code);
+    var html = "";
+    var got = await safeGetViaProxy(path, htmlHeaders(SITE + "/"));
+    if (got && !isBlockedResponse(got)) {
+      html = typeof got.body === "string" ? got.body : "";
+    }
+    if (!html) html = await fetchHtml(path, SITE + "/");
+    if (!html) return "";
+    var ids = [];
+    var re = /href="\/work\/(\d+)"/gi;
+    var m;
+    var seen = {};
+    while ((m = re.exec(html))) {
+      if (!seen[m[1]]) {
+        seen[m[1]] = 1;
+        ids.push(m[1]);
+      }
+    }
+    for (var i = 0; i < ids.length && i < 5; i++) {
+      try {
+        var card = await fetchCardsDetail(ids[i]);
+        var c = card && card.card && card.card.code;
+        console.log("[javcosmos] code→workId candidate:", ids[i], "code=", c, "want=", code);
+        if (normalizeCode(c) === code) return ids[i];
+      } catch (e2) {}
+    }
+  } catch (e) {
+    console.log("[javcosmos] code→workId search skip:", (e && e.message) || e);
+  }
+  return "";
+}
+
+async function loadDetail(link, params) {  try {
     params = params || lastRequestParams || {};
     rememberParams(params);
     var owned = parseOwnedLink(link != null ? link : params.link || params.id);
@@ -2208,9 +2252,24 @@ async function loadDetail(link, params) {
       cardMakers = (cardRes && cardRes.makers) || {};
     }
     if (!card && owned.code) {
-      // 宿主/聚合只传了番号：从作品池反查 workId
+      // 宿主/聚合只传了番号：先站内搜索反查 workId（1.1.4，分类作品不在
+      // random-pool 里时此前直接返回 null，聚合模块拿不到详情/id）
       try {
-        var pool = await fetchRandomPoolWorks(false);
+        var sid = await resolveWorkIdByCode(owned.code);
+        if (sid) workId = String(sid);
+      } catch (eS) {
+        console.log("[javcosmos] code→workId search skip:", (eS && eS.message) || eS);
+      }
+      if (workId && !card) {
+        var cardRes0 = await fetchCardsDetail(workId);
+        card = cardRes0 && cardRes0.card;
+        cardActresses = (cardRes0 && cardRes0.actresses) || {};
+        cardMakers = (cardRes0 && cardRes0.makers) || {};
+      }
+      if (!card) {
+        // 搜索没命中再退到作品池反查
+        try {
+          var pool = await fetchRandomPoolWorks(false);
         var hit = null;
         var want = owned.code;
         for (var pi = 0; pi < pool.length; pi++) {
@@ -2237,6 +2296,7 @@ async function loadDetail(link, params) {
         }
       } catch (e0) {
         console.log("[javcosmos] code→workId skip:", (e0 && e0.message) || e0);
+      }
       }
     }
     if (!card || !workId) return null;

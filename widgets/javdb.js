@@ -7389,6 +7389,7 @@ var DMM_DIRECT_PREFIXES = {
   MKMP: 1,
   MADM: 1,
   IPZZ: 1,
+  IDPC: 1,
   IPZ: 1,
   IPX: 1,
   NGOD: 1,
@@ -7518,7 +7519,6 @@ var DMM_DIRECT_PREFIXES = {
 };
 var DMM_DIRECT_BLOCKED_CODES = {
   "START-227": 1,
-  "IPZZ-899": 1,
   "START-334": 1,
   "START-302": 1,
   "START-349": 1,
