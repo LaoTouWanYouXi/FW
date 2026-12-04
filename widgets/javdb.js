@@ -5694,12 +5694,19 @@ function parseMagnetSizeFromUri(magnet) {
 function parseMagnetFlags(text) {
   text = String(text || "");
   var uhd = /4k\d*|\b2160\b|\buhd\b/i.test(text);
+  var ltx = /\bLTX[-_ ]?\d{2,8}\b/i.test(text);
   return {
     cnsub: /字幕|中字|中文|cnsub|chs|subbed|[-_.]C(?:H)?(?:[-_.]|$)/i.test(text),
     hd: uhd || /\bHD\b|\bFHD\b|1080|720p/i.test(text),
     uhd: uhd,
-    uncensored: /破解|流出|无码|uncensored|uncen|-uc\b|leak/i.test(text),
+    ltx: ltx,
+    uncensored: ltx || /破解|流出|无码|uncensored|uncen|-uc\b|leak/i.test(text),
   };
+}
+
+/** LTX 系（无码破解）磁力：最高优先级，且不参与 1G 桶去重过滤 */
+function isLtxMagnet(m) {
+  return !!(m && (m.ltx || /\bLTX[-_ ]?\d{2,8}\b/i.test(String(m.name || "") + " " + String(m.magnet || ""))));
 }
 
 function trimMagnetUri(raw) {
@@ -5956,6 +5963,7 @@ function normalizeMagnetEntry(raw, code, source) {
     hd: !!(raw.hd || flags.hd || raw.uhd || flags.uhd),
     uhd: !!(raw.uhd || flags.uhd),
     uncensored: !!(raw.uncensored || flags.uncensored),
+    ltx: !!(raw.ltx || flags.ltx),
     source: src,
     sources: sources,
     magnet: magnet || buildMagnetUrl(hash),
@@ -5964,6 +5972,7 @@ function normalizeMagnetEntry(raw, code, source) {
 
 function magnetTagScore(m) {
   var score = 0;
+  if (m && m.ltx) score += 2000; // LTX 系无码：最高优先级
   if (m && m.uncensored) score += 1000;
   if (m && m.cnsub) score += 100;
   if (m && m.uhd) score += 30;
@@ -5976,14 +5985,6 @@ function compareMagnetPriority(a, b) {
   var tagDiff = magnetTagScore(a) - magnetTagScore(b);
   if (tagDiff !== 0) return tagDiff;
   return Number(a.size || 0) - Number(b.size || 0);
-}
-
-function magnetGbBucket(sizeMb) {
-  var mb = Number(sizeMb || 0);
-  if (!Number.isFinite(mb) || mb <= 0) return "unknown";
-  var gb = mb / 1024;
-  if (gb < 1) return "0";
-  return String(Math.floor(gb));
 }
 
 function mergeMagnetCandidateMeta(preferred, other) {
@@ -6014,6 +6015,7 @@ function mergeMagnetCandidateMeta(preferred, other) {
   preferred.hd = !!(preferred.hd || other.hd || preferred.uhd || other.uhd);
   preferred.uhd = !!(preferred.uhd || other.uhd);
   preferred.uncensored = !!(preferred.uncensored || other.uncensored);
+  preferred.ltx = !!(preferred.ltx || other.ltx);
   if ((!preferred.magnet || preferred.magnet.length < 20) && other.magnet) preferred.magnet = other.magnet;
   return preferred;
 }
@@ -6043,18 +6045,10 @@ function mergeMagnetLists(apiMagnets, reviewMagnets, code) {
 }
 
 function dedupeMagnetsByGbBucket(magnets) {
-  var buckets = {};
-  (magnets || []).forEach(function (m) {
-    var key = magnetGbBucket(m.size);
-    buckets[key] = pickBetterMagnet(buckets[key], m);
+  // 已移除 1G 桶去重规则：仅按优先级排序（LTX 系置顶），hash 去重由 mergeMagnetLists 负责
+  return (magnets || []).slice().sort(function (a, b) {
+    return compareMagnetPriority(b, a);
   });
-  return Object.keys(buckets)
-    .map(function (key) {
-      return buckets[key];
-    })
-    .sort(function (a, b) {
-      return Number(b.size || 0) - Number(a.size || 0);
-    });
 }
 
 function mergeAndDedupeMagnets(apiMagnets, reviewMagnets, code) {
