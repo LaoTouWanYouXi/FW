@@ -1734,8 +1734,20 @@ function parseSizeToMb(sizeText) {
   return n / (1024 * 1024);
 }
 
+/** LTX（AI 无码破解）磁力：按独立单词识别（与 javdb / javranking 一致） */
+function magnetHasLtx(item) {
+  item = item || {};
+  var magnet = getText(item.magnet || item.url || item.link);
+  var dn = "";
+  try { dn = decodeURIComponent(magnet.replace(/\+/g, " ")); } catch (e) { dn = magnet; }
+  return /(?:^|[^a-z])ltx(?:[^a-z]|$)/i.test([item.title, item.name, dn].map(getText).join(" "));
+}
+
 function sortMagnetsBySizeDesc(items) {
+  // LTX（AI 无码破解）磁力置顶（与 javdb 同步），其余仍按体积从大到小
   return (items || []).slice().sort(function (a, b) {
+    var ltxDiff = (magnetHasLtx(b) ? 1 : 0) - (magnetHasLtx(a) ? 1 : 0);
+    if (ltxDiff) return ltxDiff;
     return parseSizeToMb(b && b.size) - parseSizeToMb(a && a.size);
   });
 }
@@ -1756,6 +1768,7 @@ function buildMagnetRelatedItems(items, ctx) {
     if (it.subtitle) bits.push("字幕");
     if (it.uncensored) bits.push("无码");
     var name = bits.join(" / ") || getText(it.title) || "磁力 " + (i + 1);
+    if (magnetHasLtx(it)) name = "LTX · " + name;
     var sizeText = getText(it.size);
     cacheMagnet(hash, {
       magnet: magnet,

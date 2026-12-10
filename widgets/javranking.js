@@ -895,6 +895,7 @@ var DMM_CONTENT_PREFIX_MAP = {
   HNBR: "h_1664",
   HRSM: "h_1745",
   ERKR: "h_1838",
+  DLDSS: "1",
 };
 var DMM_CONTENT_ID_OVERRIDES = {
   "MKMP-362": "84mkmp00362",
@@ -929,6 +930,8 @@ var DMM_DIRECT_PREFIXES = {
   MKMP: 1,
   MADM: 1,
   IPZZ: 1,
+  IDPC: 1,
+  DLDSS: 1,
   IPZ: 1,
   IPX: 1,
   NGOD: 1,
@@ -1014,6 +1017,11 @@ var DMM_DIRECT_PREFIXES = {
   DSOD: 1,
   DSS: 1,
   EYAN: 1,
+  CEMD: 1,
+  DNJR: 1,
+  MDBK: 1,
+  MVG: 1,
+  NSFS: 1,
   FJIN: 1,
   GQHB: 1,
   HJMO: 1,
@@ -1058,7 +1066,6 @@ var DMM_DIRECT_PREFIXES = {
 };
 var DMM_DIRECT_BLOCKED_CODES = {
   "START-227": 1,
-  "IPZZ-899": 1,
   "START-334": 1,
   "START-302": 1,
   "START-349": 1,
@@ -3428,7 +3435,10 @@ function parseSizeToMb(sizeText) {
 }
 
 function sortMagnetsBySizeDesc(magnets) {
+  // LTX（AI 无码破解）磁力置顶（与 javdb 同步），其余仍按体积从大到小
   return (magnets || []).slice().sort(function (a, b) {
+    var ltxDiff = (magnetHasLtx(b || {}) ? 1 : 0) - (magnetHasLtx(a || {}) ? 1 : 0);
+    if (ltxDiff) return ltxDiff;
     return parseSizeToMb(b && b.size) - parseSizeToMb(a && a.size);
   });
 }

@@ -435,6 +435,13 @@ function normalizeMovieCode(value) {
   return match ? match[1] + "-" + match[2] : "";
 }
 
+/** LTX（AI 无码破解）磁力：按独立单词识别（与 javdb / javranking 一致），详情页置顶 */
+function nfMagnetIsLtx(item) {
+  item = item || {};
+  var tags = Array.isArray(item.tags) ? item.tags.join(" ") : "";
+  return /(?:^|[^a-z])ltx(?:[^a-z]|$)/i.test(tags + " " + safeText(item.name) + " " + safeText(item.magnet));
+}
+
 async function buildMagnetItems(items, movie, portrait) {
   var movieCode = normalizeMovieCode(movie.code);
   var collected = [];
@@ -447,13 +454,18 @@ async function buildMagnetItems(items, movie, portrait) {
     seen[hash] = true;
     collected.push({ entry: entry, hash: hash });
   }
-  // 只保留当前番号磁力，按影片大小从大到小排序（未知大小排后）
-  collected.sort(function (a, b) { return (Number(b.entry.size_bytes) || 0) - (Number(a.entry.size_bytes) || 0); });
+  // 只保留当前番号磁力：LTX（AI 无码破解）磁力置顶，其余按影片大小从大到小排序（未知大小排后）
+  collected.sort(function (a, b) {
+    var ltxDiff = (nfMagnetIsLtx(b.entry) ? 1 : 0) - (nfMagnetIsLtx(a.entry) ? 1 : 0);
+    if (ltxDiff) return ltxDiff;
+    return (Number(b.entry.size_bytes) || 0) - (Number(a.entry.size_bytes) || 0);
+  });
   var output = [];
   for (var j = 0; j < collected.length; j++) {
     var item = collected[j].entry;
     var link = NF_MAGNET_PREFIX + collected[j].hash;
     var tags = Array.isArray(item.tags) ? item.tags.map(safeText).filter(Boolean) : [];
+    if (nfMagnetIsLtx(item) && tags.indexOf("LTX") < 0) tags.unshift("LTX");
     var size = safeText(item.size);
     await writeStoreAsync("netflav.magnet.v1." + collected[j].hash, JSON.stringify(Object.assign({}, item, { videoId: movie.videoId, savedAt: Date.now() })));
     output.push({
@@ -856,7 +868,7 @@ function nfGenreOptions() {
  * - 站点在线播放不含完整直链，封面/剧照高清化不影响取数安全
  */
 var DMM_CONTENT_PREFIX_MAP = {
-  WSA: "2", FSDSS: "1", FCDSS: "1", FNS: "1", FTHTD: "1", FALENO: "1", FGAN: "1", FSNF: "1", FLAV: "1",
+  WSA: "2", FSDSS: "1", FCDSS: "1", FNS: "1", FTHTD: "1", FALENO: "1", FGAN: "1", FSNF: "1", FLAV: "1", DLDSS: "1",
   NAAC: "h_706", NHDTC: "1", KUSE: "1", MBDD: "301", SDNM: "1", STARS: "1", STAR: "1", START: "1",
   SODS: "1", REBD: "h_346", REBDB: "h_346", GSHRB: "h_346", MOGI: "1", FTAV: "1", HAWA: "1",
   DFDM: "2", DFE: "2", ECB: "2", SMRA: "2", VDD: "24", NLD: "24", DOKS: "36", PS: "h_113",
@@ -867,7 +879,7 @@ var DMM_CONTENT_ID_OVERRIDES = { "MKMP-362": "84mkmp00362" };
 var DMM_DIRECT_PREFIXES = {
   SNIS: 1, SNOS: 1, SONE: 1, SSIS: 1, SSNI: 1, STARS: 1, START: 1, SODS: 1, FSDSS: 1, FCDSS: 1,
   FNS: 1, FTHTD: 1, FSNF: 1, NHDTC: 1, KUSE: 1, MOGI: 1, FTAV: 1, WSA: 1, MIDV: 1, MIDA: 1,
-  MIDE: 1, MIDD: 1, MIFD: 1, MIKR: 1, DASS: 1, HIKA: 1, MKMP: 1, MADM: 1, IPZZ: 1, IPZ: 1,
+  MIDE: 1, MIDD: 1, MIFD: 1, MIKR: 1, DASS: 1, HIKA: 1, MKMP: 1, MADM: 1, IPZZ: 1, IDPC: 1, DLDSS: 1, IPZ: 1,
   IPX: 1, NGOD: 1, SDNM: 1, AVSA: 1, MNGS: 1, WAAA: 1, OFES: 1, OFJE: 1, OAE: 1, SIVR: 1,
   HSODA: 1, JUFE: 1, MUKA: 1, MIMK: 1, HMN: 1, ROYD: 1, SDHS: 1, JUR: 1, CAWD: 1, CAWB: 1,
   REBD: 1, ADN: 1, ATID: 1, JUL: 1, JUMS: 1, JUQ: 1, LULU: 1, MEYD: 1, MIAA: 1, MIAB: 1,
@@ -876,14 +888,14 @@ var DMM_DIRECT_PREFIXES = {
   FPRE: 1, HAWA: 1, SAME: 1, FWAY: 1, DFDM: 1, DFE: 1, ECB: 1, SMRA: 1, VDD: 1, NLD: 1,
   DOKS: 1, UMD: 1, PS: 1, JUKF: 1, AMBI: 1, NACT: 1, ZRK: 1, CNSTV: 1, EROFV: 1, HMDNV: 1,
   INSTV: 1, STSK: 1, HNBR: 1, HRSM: 1, ERKR: 1, MIZD: 1, PPPE: 1, AJVR: 1, BLOR: 1, BONY: 1,
-  DEAB: 1, DSOD: 1, DSS: 1, EYAN: 1, FJIN: 1, GQHB: 1, HJMO: 1, HNDB: 1, HNDS: 1, HNVR: 1,
+  DEAB: 1, DSOD: 1, DSS: 1, EYAN: 1, CEMD: 1, DNJR: 1, MDBK: 1, MVG: 1, NSFS: 1, FJIN: 1, GQHB: 1, HJMO: 1, HNDB: 1, HNDS: 1, HNVR: 1,
   HOIZ: 1, HUBLK: 1, HUNTB: 1, HUNTC: 1, IDBD: 1, IPVR: 1, JUVR: 1, KBTK: 1, KTB: 1, KTKL: 1,
   MANX: 1, MBF: 1, MDON: 1, MDVR: 1, MUDR: 1, NPJB: 1, NQTD: 1, NSODN: 1, NTRH: 1, PBD: 1,
   PKYS: 1, RKI: 1, SAVR: 1, SDAM: 1, SDDE: 1, SDJS: 1, SDMM: 1, SORA: 1, SQDE: 1, SQTE: 1,
   URVRSP: 1, VRKM: 1, YAHO: 1, YMDD: 1, YMDS: 1,
 };
 var DMM_DIRECT_BLOCKED_CODES = {
-  "START-227": 1, "IPZZ-899": 1, "START-334": 1, "START-302": 1, "START-349": 1, "START-339": 1,
+  "START-227": 1, "START-334": 1, "START-302": 1, "START-349": 1, "START-339": 1,
   "START-310": 1, "START-314": 1, "START-287": 1, "START-273": 1, "START-266": 1, "START-304": 1,
   "START-285": 1, "START-276": 1, "START-135": 1, "START-62": 1, "START-23": 1, "START-14": 1,
   "STARS-977": 1, "STARS-917": 1, "STARS-915": 1, "STARS-91501": 1, "SDNM-39101": 1,
@@ -1520,7 +1532,7 @@ function nfExtractMagnets(html, code) {
     }
     var tags = [];
     var label = title + " " + dn;
-    [[/\b(?:4K|2160P|UHD)\b/i, "4K"], [/\b1080P\b/i, "1080P"], [/\b720P\b/i, "720P"], [/无码|無碼|无修正|無修正|破解|uncensored|uncen|leak/i, "无码"], [/中字|中文|字幕/, "中字"]].forEach(function (rule) { if (rule[0].test(label)) tags.push(rule[1]); });
+    [[/\b(?:4K|2160P|UHD)\b/i, "4K"], [/\b1080P\b/i, "1080P"], [/\b720P\b/i, "720P"], [/无码|無碼|无修正|無修正|破解|uncensored|uncen|leak/i, "无码"], [/(?:^|[^a-z])ltx(?:[^a-z]|$)/i, "LTX"], [/中字|中文|字幕/, "中字"]].forEach(function (rule) { if (rule[0].test(label)) tags.push(rule[1]); });
     output.push({ hash: hash, magnet: magnet, name: dn || title || code, code: code,
       size: sizeText || (bytes ? (bytes / 1073741824).toFixed(2) + " GB" : ""), size_bytes: bytes, tags: tags, source: "18mag" });
   });

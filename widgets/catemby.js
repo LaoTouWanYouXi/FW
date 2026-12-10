@@ -2174,27 +2174,27 @@ const VISUAL_DMM_CONTENT_PREFIX_MAP = {
   HAWA: "1", DFDM: "2", DFE: "2", ECB: "2", SMRA: "2", VDD: "24", NLD: "24",
   DOKS: "36", PS: "h_113", JUKF: "h_227", AMBI: "h_237", NACT: "h_237",
   ZRK: "h_1293", CNSTV: "h_1472", EROFV: "h_1472", HMDNV: "h_1472",
-  INSTV: "h_1472", STSK: "h_1605", HNBR: "h_1664", HRSM: "h_1745", ERKR: "h_1838",
+  INSTV: "h_1472", STSK: "h_1605", HNBR: "h_1664", HRSM: "h_1745", ERKR: "h_1838", DLDSS: "1",
 };
 const VISUAL_DMM_CONTENT_ID_OVERRIDES = { "MKMP-362": "84mkmp00362" };
 const VISUAL_DMM_DIRECT_PREFIXES = new Set([
   "SNIS", "SNOS", "SONE", "SSIS", "SSNI", "STARS", "START", "SODS", "FSDSS", "FCDSS",
   "FNS", "FTHTD", "FSNF", "NHDTC", "KUSE", "MOGI", "FTAV", "WSA", "MIDV", "MIDA", "MIDE",
-  "MIDD", "MIFD", "MIKR", "DASS", "HIKA", "MKMP", "MADM", "IPZZ", "IPZ", "IPX", "NGOD",
+  "MIDD", "MIFD", "MIKR", "DASS", "HIKA", "MKMP", "MADM", "IPZZ", "IDPC", "DLDSS", "IPZ", "IPX", "NGOD",
   "SDNM", "AVSA", "MNGS", "WAAA", "OFES", "OFJE", "OAE", "SIVR", "HSODA", "JUFE", "MUKA",
   "MIMK", "HMN", "ROYD", "SDHS", "JUR", "CAWD", "CAWB", "REBD", "ADN", "ATID", "JUL", "JUMS",
   "JUQ", "LULU", "MEYD", "MIAA", "MIAB", "MIRD", "PRED", "PRWF", "URE", "YUJ", "CJOD", "EBWH",
   "JYMA", "MDHR", "DVAJ", "ACHJ", "MFYD", "MBYD", "PFES", "MDYD", "NPJS", "ROE", "XVSR", "MVSD",
   "DVMM", "FPRE", "HAWA", "SAME", "FWAY", "DFDM", "DFE", "ECB", "SMRA", "VDD", "NLD", "DOKS",
   "UMD", "PS", "JUKF", "AMBI", "NACT", "ZRK", "CNSTV", "EROFV", "HMDNV", "INSTV", "STSK", "HNBR",
-  "HRSM", "ERKR", "MIZD", "PPPE", "AJVR", "BLOR", "BONY", "DEAB", "DSOD", "DSS", "EYAN", "FJIN",
+  "HRSM", "ERKR", "MIZD", "PPPE", "AJVR", "BLOR", "BONY", "DEAB", "DSOD", "DSS", "EYAN", "CEMD", "DNJR", "MDBK", "MVG", "NSFS", "FJIN",
   "GQHB", "HJMO", "HNDB", "HNDS", "HNVR", "HOIZ", "HUBLK", "HUNTB", "HUNTC", "IDBD", "IPVR", "JUVR",
   "KBTK", "KTB", "KTKL", "MANX", "MBF", "MDON", "MDVR", "MUDR", "NPJB", "NQTD", "NSODN", "NTRH",
   "PBD", "PKYS", "RKI", "SAVR", "SDAM", "SDDE", "SDJS", "SDMM", "SORA", "SQDE", "SQTE", "URVRSP",
   "VRKM", "YAHO", "YMDD", "YMDS"
 ]);
 const VISUAL_DMM_DIRECT_BLOCKED_CODES = new Set([
-  "START-227", "IPZZ-899", "START-334", "START-302", "START-349", "START-339", "START-310",
+  "START-227", "START-334", "START-302", "START-349", "START-339", "START-310",
   "START-314", "START-287", "START-273", "START-266", "START-304", "START-285", "START-276",
   "START-135", "START-62", "START-23", "START-14", "STARS-977", "STARS-917", "STARS-915",
   "STARS-91501", "SDNM-39101", "MIDD-946", "MIDD-966", "MIKR-12", "MIKR-21", "FLAV-421",
@@ -4398,11 +4398,14 @@ function parseMagnetSizeFromUri(magnet) {
 
 function parseMagnetFlags(text) {
   text = String(text || "");
+  // LTX（AI 无码破解）标识：按独立单词识别，不把普通无码/去码当作 LTX
+  var ltx = /(?:^|[^a-z])ltx(?:[^a-z]|$)/i.test(text);
   return {
     cnsub: /字幕|中字|中文|cnsub|chs|subbed/i.test(text),
     hd: /\bHD\b|1080|720p|2160|4K|4k|UHD/i.test(text),
     uhd: /\b4K\b|2160|UHD/i.test(text),
-    uncensored: /破解|流出|无码|uncensored|uncen|-uc\b|leak/i.test(text),
+    ltx: ltx,
+    uncensored: ltx || /破解|流出|无码|uncensored|uncen|-uc\b|leak/i.test(text),
   };
 }
 
@@ -4463,6 +4466,7 @@ function normalizeMagnetEntry(raw, code, source) {
     hd: !!(raw.hd || flags.hd || raw.uhd || flags.uhd),
     uhd: !!(raw.uhd || flags.uhd),
     uncensored: !!(raw.uncensored || flags.uncensored),
+    ltx: !!(raw.ltx || flags.ltx),
     source: src,
     sources: sources,
     magnet: magnet || buildMagnetUrl(hash),
@@ -4471,6 +4475,7 @@ function normalizeMagnetEntry(raw, code, source) {
 
 function magnetTagScore(m) {
   var score = 0;
+  if (m && m.ltx) score += 2000; // LTX 系无码：最高优先级
   if (m && m.uncensored) score += 1000;
   if (m && m.cnsub) score += 100;
   if (m && m.uhd) score += 30;
@@ -4483,14 +4488,6 @@ function compareMagnetPriority(a, b) {
   var tagDiff = magnetTagScore(a) - magnetTagScore(b);
   if (tagDiff !== 0) return tagDiff;
   return Number(a.size || 0) - Number(b.size || 0);
-}
-
-function magnetGbBucket(sizeMb) {
-  var mb = Number(sizeMb || 0);
-  if (!Number.isFinite(mb) || mb <= 0) return "unknown";
-  var gb = mb / 1024;
-  if (gb < 1) return "0";
-  return String(Math.floor(gb));
 }
 
 function mergeMagnetCandidateMeta(preferred, other) {
@@ -4521,6 +4518,7 @@ function mergeMagnetCandidateMeta(preferred, other) {
   preferred.hd = !!(preferred.hd || other.hd || preferred.uhd || other.uhd);
   preferred.uhd = !!(preferred.uhd || other.uhd);
   preferred.uncensored = !!(preferred.uncensored || other.uncensored);
+  preferred.ltx = !!(preferred.ltx || other.ltx);
   if ((!preferred.magnet || preferred.magnet.length < 20) && other.magnet) preferred.magnet = other.magnet;
   return preferred;
 }
@@ -4551,18 +4549,10 @@ function mergeMagnetLists(apiMagnets, reviewMagnets, code, sukebeiMagnets) {
 }
 
 function dedupeMagnetsByGbBucket(magnets) {
-  var buckets = {};
-  (magnets || []).forEach(function (m) {
-    var key = magnetGbBucket(m.size);
-    buckets[key] = pickBetterMagnet(buckets[key], m);
+  // 已移除 1G 桶去重规则（与 javdb 同步）：仅按优先级排序（LTX 系置顶），hash 去重由 mergeMagnetLists 负责
+  return (magnets || []).slice().sort(function (a, b) {
+    return compareMagnetPriority(b, a);
   });
-  return Object.keys(buckets)
-    .map(function (key) {
-      return buckets[key];
-    })
-    .sort(function (a, b) {
-      return Number(b.size || 0) - Number(a.size || 0);
-    });
 }
 
 function mergeAndDedupeMagnets(apiMagnets, reviewMagnets, code, sukebeiMagnets) {
@@ -4596,6 +4586,7 @@ function magnetSourceShort(m) {
 
 function buildMagnetTraitFlags(m) {
   var flags = [];
+  if (m && m.ltx) flags.push("LTX");
   if (m && m.uncensored) flags.push("破解");
   if (m && m.cnsub) flags.push("中字");
   if (m && m.uhd) flags.push("4K");

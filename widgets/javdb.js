@@ -5694,7 +5694,8 @@ function parseMagnetSizeFromUri(magnet) {
 function parseMagnetFlags(text) {
   text = String(text || "");
   var uhd = /4k\d*|\b2160\b|\buhd\b/i.test(text);
-  var ltx = /\bLTX[-_ ]?\d{2,8}\b/i.test(text);
+  // LTX（AI 无码破解）标识：按独立单词识别（LTX / [ltx] / ltx破解），不把普通无码/去码当作 LTX
+  var ltx = /(?:^|[^a-z])ltx(?:[^a-z]|$)/i.test(text);
   return {
     cnsub: /字幕|中字|中文|cnsub|chs|subbed|[-_.]C(?:H)?(?:[-_.]|$)/i.test(text),
     hd: uhd || /\bHD\b|\bFHD\b|1080|720p/i.test(text),
@@ -5706,7 +5707,7 @@ function parseMagnetFlags(text) {
 
 /** LTX 系（无码破解）磁力：最高优先级，且不参与 1G 桶去重过滤 */
 function isLtxMagnet(m) {
-  return !!(m && (m.ltx || /\bLTX[-_ ]?\d{2,8}\b/i.test(String(m.name || "") + " " + String(m.magnet || ""))));
+  return !!(m && (m.ltx || /(?:^|[^a-z])ltx(?:[^a-z]|$)/i.test(String(m.name || "") + " " + String(m.magnet || ""))));
 }
 
 function trimMagnetUri(raw) {
@@ -6058,6 +6059,7 @@ function mergeAndDedupeMagnets(apiMagnets, reviewMagnets, code) {
 
 function buildMagnetTraitFlags(m) {
   var flags = [];
+  if (m && m.ltx) flags.push("LTX");
   if (m && m.uncensored) flags.push("破解");
   if (m && m.cnsub) flags.push("中字");
   if (m && m.uhd) flags.push("4K");
@@ -7280,9 +7282,14 @@ function jdMagNormalizeItems(items, code) {
       uhd: tags.indexOf("4K") >= 0,
       uncensored: tags.indexOf("无码") >= 0,
     }, code, "18mag");
-    if (item) output.push(item);
+  if (item) output.push(item);
   });
-  return output.sort(function (a, b) { return Number(b.size || 0) - Number(a.size || 0); });
+  // LTX 系无码磁力置顶（最高优先级），其余仍按体积从大到小
+  return output.sort(function (a, b) {
+    var ltxDiff = (isLtxMagnet(b) ? 1 : 0) - (isLtxMagnet(a) ? 1 : 0);
+    if (ltxDiff) return ltxDiff;
+    return Number(b.size || 0) - Number(a.size || 0);
+  });
 }
 
 /* ===== module: 10-visual-hd-images.js ===== */
@@ -7314,6 +7321,7 @@ var DMM_CONTENT_PREFIX_MAP = {
   FGAN: "1",
   FSNF: "1",
   FLAV: "1",
+  DLDSS: "1",
   NAAC: "h_706",
   NHDTC: "1",
   KUSE: "1",
@@ -7384,6 +7392,7 @@ var DMM_DIRECT_PREFIXES = {
   MADM: 1,
   IPZZ: 1,
   IDPC: 1,
+  DLDSS: 1,
   IPZ: 1,
   IPX: 1,
   NGOD: 1,
@@ -7469,6 +7478,11 @@ var DMM_DIRECT_PREFIXES = {
   DSOD: 1,
   DSS: 1,
   EYAN: 1,
+  CEMD: 1,
+  DNJR: 1,
+  MDBK: 1,
+  MVG: 1,
+  NSFS: 1,
   FJIN: 1,
   GQHB: 1,
   HJMO: 1,
