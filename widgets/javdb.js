@@ -1310,14 +1310,18 @@ function firstEnumValue(options) {
 WidgetMetadata = {
   id: "forward.javdb",
   title: "JavDB",
-  version: "4.9.8",
-  requiredVersion: "0.0.1",
-  description: "JavDB：榜单/厂牌/分类浏览；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级",
+  version: "4.10.0",
+  requiredVersion: "0.1.0",
+  description: "JavDB：榜单/厂牌/分类浏览；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级；网页登录验证码回填",
   author: "老头",
   site: API_SITE,
   // 站点 logo：JavDB 180x180 PNG（已验证 200 可用）
   iconUrl: API_SITE + "/apple-touch-icon.png",
   detailCacheDuration: 3600,
+  globalActions: [
+    { id: "webLogin", title: "网页登录（验证码回填）", functionName: "openWebLogin" },
+    { id: "onLoginCode", title: "处理登录回调", functionName: "onLoginCodeCallback" },
+  ],
   globalParams: [
     {
       name: "locale",
@@ -1342,6 +1346,20 @@ WidgetMetadata = {
       title: "密码",
       type: "input",
       description: "与账号一并填写后自动登录；也会写入本地凭证缓存",
+      value: "",
+    },
+    {
+      name: "captchaImageUrl",
+      title: "验证码图片地址（可选）",
+      type: "input",
+      description: "登录助手页默认按候选端点尝试加载验证码；端点变更时在此填入新地址覆盖",
+      value: "",
+    },
+    {
+      name: "loginHelperUrl",
+      title: "登录助手页地址",
+      type: "input",
+      description: "托管 javdb-web-login.html 后填入其 URL；「网页登录」按钮会打开该页并通过回调回填验证码/Token",
       value: "",
     },
     /*
@@ -4721,6 +4739,8 @@ var CRED_USER_KEY_ALT = "javdb_cred_user";
 var CRED_PASS_KEY = "javdb.global.credPass";
 var CRED_PASS_KEY_ALT = "javdb_cred_pass";
 var DEVICE_UUID_KEY = "javdb.global.deviceUuid";
+/** 网页登录回填的验证码（rex 0.1.0 module-callback 写入） */
+var LOGIN_CODE_STORE_KEY = "javdb.global.loginCode";
 var TOKEN_REFRESH_BUFFER_SECONDS = 5 * 60;
 var LOGIN_FAILURE_COOLDOWN_MS = 30 * 1000;
 var TOKEN_TTL_SECONDS = 7 * 24 * 3600;
@@ -4954,12 +4974,21 @@ async function postLoginOnce(body) {
   throw new Error(payload.message || "登录失败，请检查账号密码");
 }
 
-async function doLogin(username, password) {
+async function doLogin(username, password, verifyCode) {
   var body = Object.assign({}, LOGIN_DEVICE, {
     device_uuid: ensureDeviceUuid(),
     username: username,
     password: password,
   });
+  // 网页登录回填的验证码：同时携带常见字段名，由服务端择一校验
+  var code = String(verifyCode || "").trim();
+  if (code) {
+    body.captcha = code;
+    body.captcha_code = code;
+    body.otp_code = code;
+    body.verification_code = code;
+    body.code = code;
+  }
 
   var lastErr = null;
   for (var attempt = 0; attempt <= JAVDB_LOGIN_RETRIES; attempt++) {
@@ -5024,7 +5053,9 @@ async function loginWithLock(credentials, forceRefresh) {
     if (fresh) return fresh;
     if (forceRefresh) await clearStoredToken();
     try {
-      var token = await doLogin(credentials.username, credentials.password);
+      // 网页登录回填的验证码（javdb.global.loginCode）随账密一并提交
+      var verifyCode = await readStoreAsync(LOGIN_CODE_STORE_KEY);
+      var token = await doLogin(credentials.username, credentials.password, verifyCode);
       await persistLoginToken(token, credentials.fingerprint);
       _lastLoginFailureAt = 0;
       _lastLoginFailureCredential = "";
@@ -5093,6 +5124,140 @@ async function loginWithPassword(params) {
   persistGlobalParam("email", credentials.username);
   persistGlobalParam("username", credentials.username);
   return { token: token, data: { token: token } };
+}
+
+/**
+ * rex 0.1.0 网页登录：从全局参数/本地凭证取账号密码，打开登录助手页。
+ * 助手页只负责加载验证码图片 + 收集用户输入，回跳 callback 后由脚本携带
+ * 账号密码 + 验证码调用登录接口，Token 写入本地缓存。
+ */
+async function openWebLogin(params) {
+  params = await ensureGlobalParams(params || {});
+
+  // 账号密码：全局参数优先，回落本地凭证缓存
+  var username = String(
+    (await resolveGlobalParamAsync("email", params, LOGIN_USER_ALIASES)) || ""
+  ).trim();
+  var password = String(
+    (await resolveGlobalParamAsync("password", params, LOGIN_PASS_ALIASES)) || ""
+  ).trim();
+  if (!username || !password) {
+    try {
+      var stored = await getStoredLoginCredentials();
+      if (!username) username = stored.username;
+      if (!password) password = stored.password;
+    } catch (e) {}
+  }
+  if (!username || !password) {
+    try {
+      await Widget.alert({
+        title: "缺少账号密码",
+        message: "请先在设置→全局参数填写 JavDB 账号（邮箱）和密码，再使用网页登录。",
+        confirmText: "知道了",
+      });
+    } catch (e) {}
+    return { message: "请先在全局参数填写账号密码" };
+  }
+
+  var helper = String(
+    (await resolveGlobalParamAsync("loginHelperUrl", params)) || ""
+  ).trim();
+  if (!helper) {
+    try {
+      await Widget.alert({
+        title: "未配置登录助手页",
+        message:
+          "请先把 javdb-web-login.html 部署到任意静态托管（如 GitHub Pages），再把地址填入全局参数「登录助手页地址」。",
+        confirmText: "知道了",
+      });
+    } catch (e) {}
+    return { message: "请先在全局参数填写「登录助手页地址」" };
+  }
+
+  // 账号密码随 query 带给助手页（仅用于该页发起登录请求），验证码端点支持参数覆盖
+  var sep = helper.indexOf("?") >= 0 ? "&" : "?";
+  var target =
+    helper +
+    sep +
+    "email=" + encodeURIComponent(username) +
+    "&password=" + encodeURIComponent(password);
+  var captchaUrl = String(
+    (await resolveGlobalParamAsync("captchaImageUrl", params)) || ""
+  ).trim();
+  if (captchaUrl) target += "&captchaUrl=" + encodeURIComponent(captchaUrl);
+
+  try {
+    // 引擎 0.1.0+：App 自动附带 callback=rex://module-callback?id=forward.javdb&action=onLoginCode
+    await Widget.openWebView({ url: target, title: "JavDB 登录" });
+    return { refresh: true };
+  } catch (err) {
+    return {
+      message: "打开网页失败（需 0.1.0+ 引擎且在设置页触发）: " + String((err && err.message) || err),
+    };
+  }
+}
+
+/** 网页回调：接收 Token（网页直登成功）或验证码（脚本侧登录），写入本地缓存 */
+async function onLoginCodeCallback(params) {
+  params = params || {};
+  var token = String(params.token || params.apiToken || "").trim();
+  var captcha = String(
+    params.captcha || params.code || params.otp || params.verification_code || ""
+  ).trim();
+
+  // 分支一：助手页网页端登录成功，直接回传 Token → 缓存生效
+  if (token) {
+    var stored0 = await getStoredLoginCredentials();
+    await persistLoginToken(token, credentialFingerprint(stored0.username, stored0.password));
+    try {
+      await Widget.alert("登录成功", "已缓存网页登录返回的 Token：" + token.slice(0, 12) + "…");
+    } catch (e) {}
+    return { message: "登录成功，Token 已缓存", refresh: true };
+  }
+
+  if (!captcha) {
+    try {
+      await Widget.alert("提示", "回调未携带验证码（captcha 参数为空）");
+    } catch (e) {}
+    return { message: "回调未携带验证码" };
+  }
+
+  // 分支二：脚本侧携带账号密码 + 验证码调登录接口
+  var loginParams = await ensureGlobalParams({});
+  var username = String(
+    (await resolveGlobalParamAsync("email", loginParams, LOGIN_USER_ALIASES)) || ""
+  ).trim();
+  var password = String(
+    (await resolveGlobalParamAsync("password", loginParams, LOGIN_PASS_ALIASES)) || ""
+  ).trim();
+  if (!username || !password) {
+    var stored = await getStoredLoginCredentials();
+    if (!username) username = stored.username;
+    if (!password) password = stored.password;
+  }
+  if (!username || !password) {
+    try {
+      await Widget.alert("登录失败", "全局参数中缺少账号密码");
+    } catch (e) {}
+    return { message: "全局参数中缺少账号密码" };
+  }
+
+  try {
+    var loginToken = await doLogin(username, password, captcha);
+    await persistLoginToken(loginToken, credentialFingerprint(username, password));
+    persistGlobalParam("email", username);
+    persistGlobalParam("username", username);
+    try {
+      await Widget.alert("登录成功", "验证码登录成功，Token 已缓存");
+    } catch (e) {}
+    return { message: "验证码登录成功，Token 已缓存", refresh: true };
+  } catch (err) {
+    var msg = String((err && err.message) || err || "未知错误");
+    try {
+      await Widget.alert("验证码登录失败", msg);
+    } catch (e) {}
+    return { message: "验证码登录失败: " + msg, refresh: true };
+  }
 }
 
 /**
@@ -8185,6 +8350,9 @@ if (typeof module !== "undefined" && module.exports) {
     searchGlobal: searchGlobal,
     loadDetail: loadDetail,
     loginAccount: loginAccount,
+    openWebLogin: openWebLogin,
+    onLoginCodeCallback: onLoginCodeCallback,
+    doLogin: doLogin,
     buildMagnetRelatedItems: buildMagnetRelatedItems,
     handleGuangyaMagnetSave: handleGuangyaMagnetSave,
     extractMagnetsFromText: extractMagnetsFromText,
