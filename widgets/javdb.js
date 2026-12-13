@@ -1310,7 +1310,7 @@ function firstEnumValue(options) {
 WidgetMetadata = {
   id: "forward.javdb",
   title: "JavDB",
-  version: "5.0.1",
+  version: "5.0.2",
   requiredVersion: "0.1.0",
   description: "JavDB：榜单/厂牌/分类浏览；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级；网页登录验证码回填",
   author: "老头",
@@ -1320,7 +1320,6 @@ WidgetMetadata = {
   detailCacheDuration: 3600,
   globalActions: [
     { id: "webLogin", title: "网页登录（验证码回填）", functionName: "openWebLogin" },
-    { id: "onLoginCode", title: "处理登录回调", functionName: "onLoginCodeCallback" },
     { id: "checkLogin", title: "检查登录状态", functionName: "checkLoginStatus" },
   ],
   globalParams: [
@@ -5107,19 +5106,16 @@ async function getLoginTokenForCredentials(credentials, forceRefresh, preferredT
   var expires = await readFirstStoreAsync([TOKEN_EXPIRES_KEY, TOKEN_EXPIRES_KEY_ALT]);
   var credKey = await readFirstStoreAsync([TOKEN_CREDENTIAL_KEY, TOKEN_CREDENTIAL_KEY_ALT]);
 
-  if (!forceRefresh && token && expires && !credentials.changed) {
-    var nowSec = Math.floor(Date.now() / 1000);
-    var matched = credKey === credentials.fingerprint;
+  if (!forceRefresh && token) {
+    // 缓存 Token 存在即信任，凭证指纹差异/本地 TTL 过期不再触发重登；
+    // Token 真失效时由 apiGet 的 JWT 自愈兜底（现在自愈会引导走网页登录）
     if (!credKey) {
       await writeStoreAsync(TOKEN_CREDENTIAL_KEY, credentials.fingerprint);
       await writeStoreAsync(TOKEN_CREDENTIAL_KEY_ALT, credentials.fingerprint);
-      matched = true;
     }
-    if (matched && nowSec + TOKEN_REFRESH_BUFFER_SECONDS < Number(expires)) {
-      writeStore(TOKEN_STORE_KEY, token);
-      writeStore(TOKEN_STORE_KEY_ALT, token);
-      return token;
-    }
+    writeStore(TOKEN_STORE_KEY, token);
+    writeStore(TOKEN_STORE_KEY_ALT, token);
+    return token;
   }
 
   return loginWithLock(credentials, true);
