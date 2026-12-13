@@ -1310,7 +1310,7 @@ function firstEnumValue(options) {
 WidgetMetadata = {
   id: "forward.javdb",
   title: "JavDB",
-  version: "4.10.0",
+  version: "5.0.0",
   requiredVersion: "0.1.0",
   description: "JavDB：榜单/厂牌/分类浏览；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级；网页登录验证码回填",
   author: "老头",
@@ -1321,6 +1321,7 @@ WidgetMetadata = {
   globalActions: [
     { id: "webLogin", title: "网页登录（验证码回填）", functionName: "openWebLogin" },
     { id: "onLoginCode", title: "处理登录回调", functionName: "onLoginCodeCallback" },
+    { id: "checkLogin", title: "检查登录状态", functionName: "checkLoginStatus" },
   ],
   globalParams: [
     {
@@ -5052,9 +5053,20 @@ async function loginWithLock(credentials, forceRefresh) {
     var fresh = await readFreshTokenForCredential(credentials.fingerprint);
     if (fresh) return fresh;
     if (forceRefresh) await clearStoredToken();
+    // 2026-12-09 起登录强制图形验证码（captcha_key + multipart），
+    // 账密直登已被服务端封死（返回 UpgradeRequired）——直接引导走网页登录，
+    // 不再浪费一次注定失败的请求
+    var verifyCode = String(await readStoreAsync(LOGIN_CODE_STORE_KEY) || "").trim();
+    if (!verifyCode) {
+      var guideMsg =
+        "登录需图形验证码：请到设置页点「网页登录（验证码回填）」按钮完成登录（2026-12 起服务端已封禁账密直登）";
+      _lastLoginFailureAt = Date.now();
+      _lastLoginFailureCredential = credentials.fingerprint;
+      _lastLoginFailureMessage = guideMsg;
+      throw new Error(guideMsg);
+    }
     try {
       // 网页登录回填的验证码（javdb.global.loginCode）随账密一并提交
-      var verifyCode = await readStoreAsync(LOGIN_CODE_STORE_KEY);
       var token = await doLogin(credentials.username, credentials.password, verifyCode);
       await persistLoginToken(token, credentials.fingerprint);
       _lastLoginFailureAt = 0;
@@ -5124,6 +5136,64 @@ async function loginWithPassword(params) {
   persistGlobalParam("email", credentials.username);
   persistGlobalParam("username", credentials.username);
   return { token: token, data: { token: token } };
+}
+
+/**
+ * 检查登录状态：读取缓存 Token 并真实请求一次需登录接口验证有效性。
+ * 只读校验，绝不触发自动登录（jwtRetryDone=true）。
+ */
+async function checkLoginStatus(params) {
+  params = await ensureGlobalParams(params || {});
+  var token = String(
+    (await resolveGlobalParamAsync("apiToken", params, LOGIN_TOKEN_ALIASES)) || ""
+  ).trim();
+  if (!token) token = String((await readFirstStoreAsync([TOKEN_STORE_KEY, TOKEN_STORE_KEY_ALT])) || "").trim();
+
+  if (!token) {
+    try {
+      await Widget.alert({
+        title: "未登录",
+        message:
+          "当前没有缓存 Token。\n\n请先在全局参数填写账号密码，然后点「网页登录（验证码回填）」完成登录。",
+        confirmText: "知道了",
+      });
+    } catch (e) {}
+    return { message: "未登录：无缓存 Token" };
+  }
+
+  // 用 TOP250 接口 limit=1 探测 token 有效性（auth 但禁止自动重登）
+  try {
+    var probeParams = Object.assign({}, params, { apiToken: token });
+    await apiGet(
+      "/v1/movies/top",
+      { type: "all", page: 1, limit: 1, start_rank: 1, ignore_watched: false },
+      probeParams,
+      { auth: true, jwtRetryDone: true }
+    );
+    var savedAt = Number(await readFirstStoreAsync([TOKEN_SAVEDAT_KEY, TOKEN_SAVEDAT_KEY_ALT])) || 0;
+    var when = savedAt ? new Date(savedAt).toLocaleString() : "未知";
+    try {
+      await Widget.alert({
+        title: "登录状态正常",
+        message: "Token 有效，已通过服务端校验。\n\n缓存时间：" + when,
+        confirmText: "好的",
+      });
+    } catch (e) {}
+    return { message: "登录状态正常（Token 有效）" };
+  } catch (err) {
+    var msg = String((err && err.message) || err || "");
+    var invalid = /JWT|請登錄|请登录|登錄|失效|Unauthorized/i.test(msg);
+    try {
+      await Widget.alert({
+        title: invalid ? "登录已失效" : "校验失败",
+        message: invalid
+          ? "服务端判定 Token 已失效（" + msg + "）。\n\n请点「网页登录（验证码回填）」重新登录。"
+          : "网络或服务端异常（" + msg + "），请稍后重试。",
+        confirmText: "知道了",
+      });
+    } catch (e) {}
+    return { message: (invalid ? "登录已失效: " : "校验失败: ") + msg };
+  }
 }
 
 /**
@@ -8064,6 +8134,11 @@ async function loadTop250(params) {
     return enrichListMovies(movies, params);
   } catch (error) {
     var msg = String((error && error.message) || error || "");
+    if (/UpgradeRequired|請更新|请更新|图形验证码|网页登录/i.test(msg)) {
+      throw new Error(
+        "TOP250 登录已失效：服务端 2026-12 起强制验证码登录，请到设置页点「网页登录（验证码回填）」重新登录后重试"
+      );
+    }
     if (/请先设置 JavDB 账号密码|请填写账号|请在全局参数填写/i.test(msg)) {
       throw new Error("TOP250 需要登录：请在设置→全局参数填写账号和密码后重试");
     }
@@ -8351,6 +8426,7 @@ if (typeof module !== "undefined" && module.exports) {
     loadDetail: loadDetail,
     loginAccount: loginAccount,
     openWebLogin: openWebLogin,
+    checkLoginStatus: checkLoginStatus,
     onLoginCodeCallback: onLoginCodeCallback,
     doLogin: doLogin,
     buildMagnetRelatedItems: buildMagnetRelatedItems,
