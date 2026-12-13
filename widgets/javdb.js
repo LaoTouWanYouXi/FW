@@ -5144,6 +5144,7 @@ async function loginWithPassword(params) {
  */
 async function checkLoginStatus(params) {
   params = await ensureGlobalParams(params || {});
+  var VERSION_TAG = "模块版本 5.0.1";
   var token = String(
     (await resolveGlobalParamAsync("apiToken", params, LOGIN_TOKEN_ALIASES)) || ""
   ).trim();
@@ -5173,7 +5174,8 @@ async function checkLoginStatus(params) {
       await Widget.alert({
         title: "未登录",
         message:
-          "当前没有可用的缓存 Token。\n\n请先在全局参数填写账号密码，然后点「网页登录（验证码回填）」完成登录。" +
+          VERSION_TAG +
+          "\n\n当前没有可用的缓存 Token。\n\n请先在全局参数填写账号密码，然后点「网页登录（验证码回填）」完成登录。" +
           (diag.length ? "\n\n—— 存储诊断 ——\n" + diag.join("\n") : ""),
         confirmText: "知道了",
       });
@@ -5195,7 +5197,10 @@ async function checkLoginStatus(params) {
     try {
       await Widget.alert({
         title: "登录状态正常",
-        message: "Token 有效，已通过服务端校验。\n\n缓存时间：" + when,
+        message:
+          VERSION_TAG +
+          "\n\nToken 有效，已通过服务端校验。\n\nToken: " +
+          token.slice(0, 12) + "…(长度 " + token.length + ")\n缓存时间：" + when,
         confirmText: "好的",
       });
     } catch (e) {}
@@ -5203,12 +5208,18 @@ async function checkLoginStatus(params) {
   } catch (err) {
     var msg = String((err && err.message) || err || "");
     var invalid = /JWT|請登錄|请登录|登錄|失效|Unauthorized/i.test(msg);
+    var tokenProfile =
+      "Token: " + token.slice(0, 12) + "…(长度 " + token.length + "，含点 " + (token.match(/\./g) || []).length + " 个)";
     try {
       await Widget.alert({
         title: invalid ? "登录已失效" : "校验失败",
-        message: invalid
-          ? "服务端判定 Token 已失效（" + msg + "）。\n\n请点「网页登录（验证码回填）」重新登录。"
-          : "网络或服务端异常（" + msg + "），请稍后重试。",
+        message:
+          VERSION_TAG +
+          "\n\n" + tokenProfile +
+          "\n\n服务端原始响应：" + msg +
+          "\n\n" + (invalid
+            ? "服务端判定 Token 无效。若 Token 长度明显偏短（正常 JWT 约 200-400 字符），说明回调传参被截断。"
+            : "网络或服务端异常，请稍后重试。"),
         confirmText: "知道了",
       });
     } catch (e) {}
