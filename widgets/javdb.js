@@ -1310,7 +1310,7 @@ function firstEnumValue(options) {
 WidgetMetadata = {
   id: "forward.javdb",
   title: "JavDB",
-  version: "5.0.0",
+  version: "5.0.1",
   requiredVersion: "0.1.0",
   description: "JavDB：榜单/厂牌/分类浏览；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级；网页登录验证码回填",
   author: "老头",
@@ -5150,15 +5150,35 @@ async function checkLoginStatus(params) {
   if (!token) token = String((await readFirstStoreAsync([TOKEN_STORE_KEY, TOKEN_STORE_KEY_ALT])) || "").trim();
 
   if (!token) {
+    // 诊断：逐项检查存储键，定位"回调已缓存但检查读不到"的问题
+    var diag = [];
+    try {
+      var diagKeys = [
+        ["主缓存", TOKEN_STORE_KEY],
+        ["备用缓存", TOKEN_STORE_KEY_ALT],
+        ["过期时间", TOKEN_EXPIRES_KEY],
+      ];
+      for (var di = 0; di < diagKeys.length; di++) {
+        var dv = "";
+        try {
+          dv = String((await readStoreAsync(diagKeys[di][1])) || "");
+        } catch (e) {
+          dv = "读取异常:" + String((e && e.message) || e);
+        }
+        if (dv) dv = dv.slice(0, 16) + "…(len " + dv.length + ")";
+        diag.push(diagKeys[di][0] + "[" + diagKeys[di][1] + "] = " + (dv || "(空)"));
+      }
+    } catch (e) {}
     try {
       await Widget.alert({
         title: "未登录",
         message:
-          "当前没有缓存 Token。\n\n请先在全局参数填写账号密码，然后点「网页登录（验证码回填）」完成登录。",
+          "当前没有可用的缓存 Token。\n\n请先在全局参数填写账号密码，然后点「网页登录（验证码回填）」完成登录。" +
+          (diag.length ? "\n\n—— 存储诊断 ——\n" + diag.join("\n") : ""),
         confirmText: "知道了",
       });
     } catch (e) {}
-    return { message: "未登录：无缓存 Token" };
+    return { message: "未登录：无缓存 Token" + (diag.length ? "；" + diag.join("；") : "") };
   }
 
   // 用 TOP250 接口 limit=1 探测 token 有效性（auth 但禁止自动重登）
@@ -5270,26 +5290,78 @@ async function openWebLogin(params) {
 /** 网页回调：接收 Token（网页直登成功）或验证码（脚本侧登录），写入本地缓存 */
 async function onLoginCodeCallback(params) {
   params = params || {};
-  var token = String(params.token || params.apiToken || "").trim();
+  // 兼容回调参数嵌套在 data / payload 里的情况
+  var srcParams = params.data && typeof params.data === "object" ? params.data : params;
+  if (srcParams !== params && srcParams.data && typeof srcParams.data === "object") {
+    srcParams = srcParams.data;
+  }
+  var token = String(
+    srcParams.token || srcParams.apiToken || params.token || params.apiToken || ""
+  ).trim();
   var captcha = String(
-    params.captcha || params.code || params.otp || params.verification_code || ""
+    srcParams.captcha ||
+      srcParams.code ||
+      srcParams.otp ||
+      srcParams.verification_code ||
+      params.captcha ||
+      params.code ||
+      ""
   ).trim();
 
-  // 分支一：助手页网页端登录成功，直接回传 Token → 缓存生效
-  if (token) {
-    var stored0 = await getStoredLoginCredentials();
-    await persistLoginToken(token, credentialFingerprint(stored0.username, stored0.password));
+  // 无任何回调参数：几乎肯定是用户在设置页手动点了本按钮（本按钮由网页登录页自动回调触发）
+  if (!token && !captcha) {
+    var hasAnyParam = false;
     try {
-      await Widget.alert("登录成功", "已缓存网页登录返回的 Token：" + token.slice(0, 12) + "…");
+      for (var k in params) {
+        if (k && params[k] !== undefined && params[k] !== null && String(params[k]) !== "") {
+          hasAnyParam = true;
+          break;
+        }
+      }
     } catch (e) {}
-    return { message: "登录成功，Token 已缓存", refresh: true };
-  }
-
-  if (!captcha) {
+    if (!hasAnyParam) {
+      try {
+        await Widget.alert({
+          title: "无需手动点击",
+          message:
+            "「处理登录回调」由网页登录页成功后自动触发，手动点击不携带数据。\n\n如需登录，请点「网页登录（验证码回填）」按钮。",
+          confirmText: "知道了",
+        });
+      } catch (e) {}
+      return { message: "本按钮由网页登录自动回调，无需手动点击" };
+    }
     try {
       await Widget.alert("提示", "回调未携带验证码（captcha 参数为空）");
     } catch (e) {}
     return { message: "回调未携带验证码" };
+  }
+
+  // 分支一：助手页网页端登录成功，直接回传 Token → 缓存生效
+  if (token) {
+    var fingerprint = "";
+    try {
+      var stored0 = await getStoredLoginCredentials();
+      fingerprint = credentialFingerprint(stored0.username, stored0.password);
+    } catch (e) {
+      fingerprint = "";
+    }
+    try {
+      await persistLoginToken(token, fingerprint);
+    } catch (persistErr) {
+      var pmsg = "Token 缓存失败: " + String((persistErr && persistErr.message) || persistErr);
+      try {
+        await Widget.alert("登录缓存失败", pmsg);
+      } catch (e) {}
+      return { message: pmsg, refresh: true };
+    }
+    try {
+      await Widget.alert({
+        title: "登录成功",
+        message: "已缓存网页登录返回的 Token：" + token.slice(0, 12) + "…\n\n可用「检查登录状态」确认有效性。",
+        confirmText: "好的",
+      });
+    } catch (e) {}
+    return { message: "登录成功，Token 已缓存", refresh: true };
   }
 
   // 分支二：脚本侧携带账号密码 + 验证码调登录接口
