@@ -1310,7 +1310,7 @@ function firstEnumValue(options) {
 WidgetMetadata = {
   id: "forward.javdb",
   title: "JavDB",
-  version: "5.1.0",
+  version: "5.2.0",
   requiredVersion: "0.1.0",
   description: "JavDB：榜单/厂牌/分类浏览；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级；网页登录验证码回填",
   author: "老头",
@@ -3109,6 +3109,69 @@ WidgetMetadata = {
     VISUAL_MAKER_MODULE,
     VISUAL_CATEGORY_MODULE,
     {
+      id: "loadLtxCrack",
+      title: "LTX 专区",
+      description: "LTX 无码破解影片（按番号前缀/年份/排序筛选）",
+      functionName: "loadLtxCrack",
+      cacheDuration: 86400,
+      params: [
+        { name: "ltx_source", title: "数据源", type: "constant", value: "builtin" },
+        {
+          name: "sort_by",
+          title: "排序",
+          type: "enumeration",
+          value: "collected_desc",
+          enumOptions: [
+            { title: "最多收藏", value: "collected_desc" },
+            { title: "最高评分", value: "score_desc" },
+            { title: "最新发布", value: "release_desc" },
+          ],
+        },
+        { name: "ltx_number_prefix", title: "番号前缀", type: "input", value: "" },
+        { name: "ltx_release_year", title: "发布年份", type: "input", value: "" },
+        { name: "ltx_catalog_revision", title: "目录版本", type: "constant", value: "2.4.2-ltx-javdb-20261212" },
+        { name: "page", title: "页码", type: "page", value: "1" },
+      ],
+    },
+    {
+      id: "loadCuratedClassics",
+      title: "甄选片单",
+      description: "编辑精选片单（当红代表作/剧情杰作/情侣之选）",
+      functionName: "loadCuratedClassics",
+      cacheDuration: 86400,
+      params: [
+        {
+          name: "curated_column",
+          title: "片单",
+          type: "enumeration",
+          value: "curated-top20-superstars",
+          enumOptions: [
+            { title: "当红代表作 TOP20", value: "curated-top20-superstars" },
+            { title: "剧情杰作", value: "curated-story-masterpieces" },
+            { title: "情侣之选", value: "curated-couples-choice" },
+          ],
+        },
+        {
+          name: "sort_by",
+          title: "排序",
+          type: "enumeration",
+          value: "source",
+          enumOptions: [
+            { title: "片单原始顺序", value: "source" },
+            { title: "最高评分", value: "score" },
+            { title: "最近上架", value: "published" },
+          ],
+        },
+        { name: "curated_display_style", title: "图样式", type: "enumeration", value: "poster",
+          enumOptions: [
+            { title: "竖图（海报）", value: "poster" },
+            { title: "横图（宽屏）", value: "backdrop" },
+          ] },
+        { name: "curated_catalog_revision", title: "目录版本", type: "constant", value: "2.2.1-curated-20261103" },
+        { name: "page", title: "页码", type: "page", value: "1" },
+      ],
+    },
+    {
       id: "search",
       title: "搜索",
       description: "按番号、演员、标签等关键词搜索",
@@ -4704,6 +4767,7 @@ function clearV2Device() {
 async function v2Request(method, pathname, queryObj, bodyForm, token) {
   var extraQuery = queryObj || {};
   var attempt = 0;
+  var sigRetryDone = false;
   while (true) {
     var query = buildV2Query(extraQuery);
     var bodyStr = "";
@@ -4726,6 +4790,17 @@ async function v2Request(method, pathname, queryObj, bodyForm, token) {
     var payload = parseApiPayload(resp);
     if (payload && payload.success === 1) return payload;
     var action = String((payload && payload.action) || "");
+    var failMsg = String((payload && payload.message) || "");
+    // 自愈：本地设备凭据损坏/被服务端吊销时报 Invalid Signature（不带 DeviceExpired action），
+    // 清缓存强制重新登记设备后重试一次，避免坏凭据永久卡死所有模块
+    if (
+      !sigRetryDone &&
+      /invalid\s*signature|签名无效|签名错误/i.test(action + " " + failMsg)
+    ) {
+      clearV2Device();
+      sigRetryDone = true;
+      continue;
+    }
     if (attempt === 0 && action === "DeviceExpired") {
       clearV2Device();
       attempt++;
@@ -5409,7 +5484,7 @@ async function loginWithPassword(params) {
  */
 async function checkLoginStatus(params) {
   params = await ensureGlobalParams(params || {});
-  var VERSION_TAG = "模块版本 5.0.1";
+  var VERSION_TAG = "模块版本 5.2.0";
   var token = String(
     (await resolveGlobalParamAsync("apiToken", params, LOGIN_TOKEN_ALIASES)) || ""
   ).trim();
@@ -8769,6 +8844,8 @@ if (typeof module !== "undefined" && module.exports) {
     loadMakers: loadMakers,
     loadLatest: loadLatest,
     loadTop250: loadTop250,
+    loadLtxCrack: loadLtxCrack,
+    loadCuratedClassics: loadCuratedClassics,
     searchMovies: searchMovies,
     searchGlobal: searchGlobal,
     loadDetail: loadDetail,
@@ -16981,6 +17058,186 @@ async function loadDMMRanking(params) {
     return enrichListMovies(movies, params);
   } catch (error) {
     console.error("[javdb] DMM女优榜单失败:", (error && error.message) || error);
+    throw error;
+  }
+}
+
+/* ========================= LTX 专区 & 甄选片单 ========================= */
+
+/** LTX 排序参数 → 搜索/列表 API 排序 */
+function mapLtxSort(sortBy) {
+  var s = String(sortBy || "").toLowerCase();
+  if (/score|rating/.test(s)) return { movie_sort_by: "score" };
+  if (/release|date|publish/.test(s)) return { movie_sort_by: "release" };
+  return { movie_sort_by: "fav" }; // collected_desc 默认：最多收藏
+}
+
+function isLtxTitleMovie(movie) {
+  if (!movie) return false;
+  var text = String(movie.title || movie.original_title || movie.number || movie.video_number || "");
+  return /(?:^|[^a-z])ltx(?:[^a-z]|$)/i.test(text);
+}
+
+/**
+ * LTX 专区：LTX 无码破解影片
+ * 实现：优先搜索关键词 "LTX"（收藏最多排序），结果按番号前缀/年份过滤；
+ * 搜索为空时回退「最新-无码」列表再过滤 LTX 标题。
+ */
+async function loadLtxCrack(params) {
+  try {
+    params = await ensureApiSession(params || {});
+    var page = Number((params && params.page) || 1) || 1;
+    var sort = mapLtxSort(params && params.sort_by);
+    var prefix = String((params && params.ltx_number_prefix) || "").trim().toLowerCase();
+    var year = String((params && params.ltx_release_year) || "").trim();
+
+    var movies = [];
+    try {
+      var search = await apiGet(
+        "/v2/search",
+        Object.assign(
+          { q: "LTX", type: "video", page: page, limit: RANKING_PAGE_LIMIT },
+          sort
+        ),
+        params,
+        { auth: true }
+      );
+      movies = (search && search.movies) || [];
+    } catch (eSearch) {
+      console.error("[javdb] LTX 搜索失败，回退最新-无码:", (eSearch && eSearch.message) || eSearch);
+    }
+
+    if (!movies.length) {
+      var latest = await apiGet(
+        "/v1/movies/latest",
+        { page: page, filter_by: "uncensored" },
+        params
+      );
+      movies = (latest && latest.movies) || [];
+    }
+
+    movies = movies.filter(isLtxTitleMovie);
+    if (prefix) {
+      movies = movies.filter(function (m) {
+        var num = String(m.number || m.video_number || "").toLowerCase();
+        return num.indexOf(prefix) === 0;
+      });
+    }
+    if (year) {
+      movies = movies.filter(function (m) {
+        return String(m.release_date || m.released_at || "").indexOf(year) === 0;
+      });
+    }
+    if (!movies.length) throw new Error("LTX 专区未找到影片（可尝试清空前缀/年份筛选）");
+    return enrichListMovies(movies, params);
+  } catch (error) {
+    console.error("[javdb] LTX 专区失败:", (error && error.message) || error);
+    throw error;
+  }
+}
+
+/** 当红女优代表作：片单内置女优 id（与女优榜单/新人榜使用同一套 id） */
+var CURATED_TOP20_ACTRESSES = [
+  { id: "EvkJ", name: "河北彩花" },
+  { id: "RAnD", name: "相沢みなみ" },
+  { id: "0RkDa", name: "楓芙爱" },
+  { id: "b5Z0", name: "青空光" },
+  { id: "YnZ1K", name: "宮下玲奈" },
+  { id: "ZzNm", name: "神宮寺奈緒" },
+  { id: "n51V", name: "橘梨紗" },
+  { id: "0JEb", name: "大桥未久" },
+  { id: "Av2e", name: "三上悠亚" },
+  { id: "0dKX", name: "桃乃木香奈" },
+  { id: "gwE", name: "桃谷エリカ" },
+  { id: "neRNX", name: "瀬戸環奈" },
+  { id: "BzpA", name: "本庄铃" },
+  { id: "p3kMZ", name: "楓可怜" },
+  { id: "bvWB", name: "樱空桃" },
+  { id: "RJM8", name: "新有菜" },
+  { id: "KxPb", name: "凉森玲梦" },
+  { id: "p33Qb", name: "八掛海" },
+  { id: "bAv5g", name: "白上咲花" },
+  { id: "M4Q7", name: "青空光 II" },
+];
+
+/** 主题片单的关键词候选（依次尝试，首个有结果的生效） */
+var CURATED_KEYWORD_SETS = {
+  "curated-story-masterpieces": ["剧情", "劇情", "ドラマ"],
+  "curated-couples-choice": ["情侣", "情侶", "夫婦", "夫妇"],
+};
+
+/**
+ * 甄选片单（编辑精选）：
+ * - curated-top20-superstars：当红女优每人一部最高分代表作
+ * - curated-story-masterpieces / curated-couples-choice：主题关键词搜索（评分排序）
+ * sort_by=source 保持片单顺序；score/published 转为对应 API 排序
+ */
+async function loadCuratedClassics(params) {
+  try {
+    params = await ensureApiSession(params || {});
+    var page = Number((params && params.page) || 1) || 1;
+    var column = String((params && params.curated_column) || "curated-top20-superstars").trim();
+    var sortBy = String((params && params.sort_by) || "source").toLowerCase();
+
+    var pickSort = function (movies) {
+      if (sortBy === "score") {
+        movies = movies.slice().sort(function (a, b) {
+          return (Number(b.score) || 0) - (Number(a.score) || 0);
+        });
+      } else if (sortBy === "published" || sortBy === "release") {
+        movies = movies.slice().sort(function (a, b) {
+          return String(b.release_date || "").localeCompare(String(a.release_date || ""));
+        });
+      }
+      var size = RANKING_PAGE_LIMIT;
+      var start = (page - 1) * size;
+      return movies.slice(start, start + size);
+    };
+
+    if (column === "curated-top20-superstars") {
+      var pageSize = RANKING_PAGE_LIMIT;
+      var startIdx = (page - 1) * pageSize;
+      var picked = [];
+      for (var i = startIdx; i < CURATED_TOP20_ACTRESSES.length && picked.length < pageSize; i++) {
+        try {
+          var one = await fetchActressTagMovies(params, CURATED_TOP20_ACTRESSES[i].id);
+          if (!one || !one.length) continue;
+          var best = one.slice().sort(function (a, b) {
+            return (Number(b.score) || 0) - (Number(a.score) || 0);
+          })[0];
+          best = Object.assign({}, best, {
+            _curated_note: "代表作 · " + CURATED_TOP20_ACTRESSES[i].name,
+          });
+          picked.push(best);
+        } catch (eOne) {
+          console.error("[javdb] 甄选片单女优跳过 " + CURATED_TOP20_ACTRESSES[i].name + ":", (eOne && eOne.message) || eOne);
+        }
+      }
+      if (!picked.length) throw new Error("甄选片单（当红代表作）未取到影片");
+      return enrichListMovies(pickSort(picked), params);
+    }
+
+    var keywords = CURATED_KEYWORD_SETS[column];
+    if (!keywords) throw new Error("未知片单: " + column);
+    var movies = [];
+    for (var ki = 0; ki < keywords.length && !movies.length; ki++) {
+      try {
+        var searchSort = sortBy === "score" ? "score" : sortBy === "published" ? "release" : "score";
+        var data = await apiGet(
+          "/v2/search",
+          { q: keywords[ki], type: "video", movie_sort_by: searchSort, page: page, limit: RANKING_PAGE_LIMIT },
+          params,
+          { auth: true }
+        );
+        movies = (data && data.movies) || [];
+      } catch (eKw) {
+        console.error("[javdb] 片单关键词 " + keywords[ki] + " 失败:", (eKw && eKw.message) || eKw);
+      }
+    }
+    if (!movies.length) throw new Error("甄选片单未找到影片");
+    return enrichListMovies(pickSort(movies), params);
+  } catch (error) {
+    console.error("[javdb] 甄选片单失败:", (error && error.message) || error);
     throw error;
   }
 }
