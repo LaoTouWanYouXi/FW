@@ -1310,7 +1310,7 @@ function firstEnumValue(options) {
 WidgetMetadata = {
   id: "forward.javdb",
   title: "JavDB",
-  version: "5.0.3",
+  version: "5.0.5",
   requiredVersion: "0.1.0",
   description: "JavDB：榜单/厂牌/分类浏览；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级；网页登录验证码回填",
   author: "老头",
@@ -4599,6 +4599,7 @@ function xjdHmacSha256Hex(keyText, msgText) {
   return xjdBytesToHex(xjdSha256Bytes(opad.concat(inner)));
 }
 
+var _xjdNonceCounter = 0;
 function xjdNonce() {
   var bytes = [];
   try {
@@ -4609,8 +4610,11 @@ function xjdNonce() {
       return xjdBytesToHex(bytes);
     }
   } catch (e) {}
-  for (var j = 0; j < 16; j++) bytes.push(Math.floor(Math.random() * 256));
-  return xjdBytesToHex(bytes);
+  _xjdNonceCounter++;
+  var seed =
+    Date.now() + ":" + _xjdNonceCounter + ":" + Math.random() + ":" +
+    Math.random() + ":" + ensureDeviceUuid();
+  return xjdSha256Hex(seed).slice(0, 32);
 }
 
 /* 与 Go url.Values.Encode 一致：键排序 + QueryEscape（空格为 +） */
@@ -4687,16 +4691,31 @@ function xjdHeaders(id, secret, method, signPath, query, body, params, withAuth,
 
 async function xjdRegisterDevice() {
   var signPath = "/api/v2/devices";
-  var headers = xjdHeaders(
-    XJD_APP_KEY_ID, XJD_APP_KEY, "POST", signPath, "", "", {}, false, true
-  );
-  headers["content-type"] = "application/x-www-form-urlencoded";
-  var resp = await Widget.http.post(API_BASE + "/v2/devices", "", {
-    headers: headers,
-    timeout: 30000,
-  });
-  var payload = parseApiPayload(resp);
-  var data = (payload && payload.data) || {};
+  // Rex 的 Widget.http.post 传空字符串 body 时实际发出的不是空 body，
+  // 与签名里的空 body 哈希对不上，服务端返回「無效的簽名」。
+  // 改为发送非空 form body 并按实际 body 签名；失败再试 JSON 形式。
+  var formBody = xjdFormEncode(xjdPublicParams());
+  var attempts = [
+    { body: formBody, signBody: formBody, contentType: "application/x-www-form-urlencoded" },
+    { body: "{}", signBody: "{}", contentType: "application/json" },
+    { body: {}, signBody: "{}", contentType: "application/json" },
+  ];
+  var payload = null;
+  var data = {};
+  for (var i = 0; i < attempts.length; i++) {
+    var headers = xjdHeaders(
+      XJD_APP_KEY_ID, XJD_APP_KEY, "POST", signPath, "", attempts[i].signBody, {}, false, true
+    );
+    headers["content-type"] = attempts[i].contentType;
+    var resp = await Widget.http.post(API_BASE + "/v2/devices", attempts[i].body, {
+      headers: headers,
+      timeout: 30000,
+    });
+    payload = parseApiPayload(resp);
+    data = (payload && payload.data) || {};
+    if (data.device_id && data.device_secret) break;
+    if (!payload || payload.action !== "InvalidAppKey") break;
+  }
   if (!data.device_id || !data.device_secret) {
     throw new Error(
       "JavDB 设备登记失败" +
@@ -4776,7 +4795,11 @@ async function xjdSignedRequest(method, pathname, queryObj, formObj, params, wit
     } catch (eParse) {
       payload = null;
     }
-    if (payload && payload.action === "DeviceExpired" && attempt === 0) {
+    if (
+      payload &&
+      (payload.action === "DeviceExpired" || payload.action === "InvalidAppKey") &&
+      attempt === 0
+    ) {
       continue;
     }
     var status = resp && (resp.status || resp.statusCode);
@@ -5432,7 +5455,7 @@ async function loginWithPassword(params) {
  */
 async function checkLoginStatus(params) {
   params = await ensureGlobalParams(params || {});
-  var VERSION_TAG = "模块版本 5.0.3";
+  var VERSION_TAG = "模块版本 5.0.5";
   var token = String(
     (await resolveGlobalParamAsync("apiToken", params, LOGIN_TOKEN_ALIASES)) || ""
   ).trim();
