@@ -1310,7 +1310,7 @@ function firstEnumValue(options) {
 WidgetMetadata = {
   id: "forward.javdb",
   title: "JavDB",
-  version: "5.2.0",
+  version: "5.2.1",
   requiredVersion: "0.1.0",
   description: "JavDB：榜单/厂牌/分类浏览；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级；网页登录验证码回填",
   author: "老头",
@@ -4813,6 +4813,7 @@ async function reRegisterSignature(params) {
 async function v2Request(method, pathname, queryObj, bodyForm, token) {
   var extraQuery = queryObj || {};
   var attempt = 0;
+  var anonSigRetried = false;
   while (true) {
     var query = buildV2Query(extraQuery);
     var bodyStr = "";
@@ -4838,14 +4839,19 @@ async function v2Request(method, pathname, queryObj, bodyForm, token) {
     var failMsg = String((payload && payload.message) || "");
     // 签名无效分两类处理：
     // ① 带 Token 的请求（top250/搜索/详情/磁力）：真·签名问题，清缓存由用户点「重新登记签名」手动恢复
-    // ② 匿名请求（厂牌/女优榜单等 tags 系）：实为服务端按设备限频的伪装响应——换设备只会重置限流计数、陷入死循环。
-    //    此类不清设备、直接提示稍后再试，由本地缓存（10 分钟 TTL）消化重复请求
+    // ② 匿名请求（厂牌/女优榜单等 tags 系）：实测匿名通道本身稳定，此报错为偶发的服务端限频伪装——
+    //    不换设备（避免重置限流计数陷入死循环），仅同凭据重签一次（换时间戳/nonce）；仍失败则提示稍后再试
     if (/invalid\s*signature|签名无效|签名错误/i.test(action + " " + failMsg)) {
       if (token) {
         clearV2Device();
         throw new Error("签名无效，已清除本地签名缓存。请到设置页点「重新登记签名」按钮后重试");
       }
-      throw new Error("匿名接口请求过于频繁（服务端限频），请等几分钟后重试；不影响登录状态与已登录接口");
+      if (!anonSigRetried) {
+        anonSigRetried = true;
+        continue;
+      }
+      // 匿名重签仍失败：把原始 payload 交回上层（apiGet 会在有 Token 时走账号通道重试）
+      return payload;
     }
     if (attempt === 0 && action === "DeviceExpired") {
       clearV2Device();
@@ -5024,20 +5030,18 @@ async function refreshJavdbTokenForRetry(params) {
 // 仅调用方显式传 { auth: true } 的接口（搜索/详情/磁力/TOP250）携带账号。
 var ANON_AUTH_WALL_ROUTES = {};
 
-/* 接口鉴权分级表（依据 2026-12-17 实测服务端响应）：
- * 【Token 通道】以下接口匿名易被服务端以 Invalid Signature 伪装限频/拒访，
- *   有登录 Token 一律携带：/v2/search、/v1/movies/top、/v4/movies/:id、
- *   /v1/movies/:id/magnets|reviews、/v1/rankings*、/v1/movies/tags（厂牌/女优榜单/新人榜）、
- *   /v1/movies/latest（最新/LTX回退）
- * 未登录时回退匿名请求（可匿名接口仍可用，强制接口失败但不触发登录） */
+/* 接口鉴权分级表（依据 2026-12-17 实测：匿名通道 8 路并发+串行压测全部成功）：
+ * 【强制登录】匿名请求必失败（服务端把「需登录」伪装成 Invalid Signature）：
+ *   /v2/search、/v1/movies/top、/v4/movies/:id、/v1/movies/:id/magnets|reviews、/v1/rankings*
+ * 【匿名优先】/v1/movies/tags（厂牌/女优榜单/新人榜）、/v1/movies/latest（最新）——
+ *   实测匿名稳定，保持匿名请求；偶发 Invalid Signature 属服务端限频伪装，
+ *   由「同凭据重签一次」+ 本地缓存消化，不换设备、不强制登录 */
 var AUTH_REQUIRED_ROUTE_PATTERNS = [
   /^\/v2\/search$/,
   /^\/v1\/movies\/top$/,
   /^\/v4\/movies\/[^/]+$/,
   /^\/v1\/movies\/[^/]+\/(magnets|reviews)$/,
   /^\/v1\/rankings($|\/)/,
-  /^\/v1\/movies\/tags$/,
-  /^\/v1\/movies\/latest$/,
 ];
 
 function routeNeedsAuthToken(pathname) {
@@ -5097,12 +5101,13 @@ async function apiGet(pathname, query, params, opts) {
   var jwtRetryDone = !!opts.jwtRetryDone;
   var routeKey = anonApiRouteKey(pathname);
   var hasToken = !!cachedJdbToken(params);
-  // 鉴权分级：强制登录接口必须走账号通道；其余接口有 Token 就带（避开匿名限频），
-  // 未登录时保持匿名（可匿名接口正常，强制接口会失败但不触发登录）
-  var needAuth =
-    opts.auth === true ||
-    routeNeedsAuthToken(pathname) ||
-    (hasToken && opts.auth !== false);
+  // 强制登录接口 + 无 Token：不空打注定失败的匿名请求（服务端会伪装成 Invalid Signature），直接给明确提示
+  if (routeNeedsAuthToken(pathname) && !hasToken && opts.auth !== true) {
+    throw new Error("该接口需要登录后使用（" + pathname + "），请先完成网页登录");
+  }
+  // 鉴权分级：强制登录接口走账号通道；其余接口保持匿名请求（实测匿名稳定）。
+  // 仅调用方显式 { auth: true } 时才带 Token
+  var needAuth = opts.auth === true || (routeNeedsAuthToken(pathname) && hasToken);
   if (!needAuth && ANON_AUTH_WALL_ROUTES[routeKey] && hasToken) {
     needAuth = true;
     jwtRetryDone = true;
@@ -5113,7 +5118,8 @@ async function apiGet(pathname, query, params, opts) {
   if (!needAuth) {
     cacheKey = anonCacheKey(pathname, sanitizeQuery(query));
     var cached = await readAnonCache(cacheKey);
-    if (cached) return cached;
+    if (cached && cached.success === 1) return cached.data;
+    if (cached) return cached; // 兼容旧缓存格式
   }
   var data;
   try {
@@ -5121,19 +5127,26 @@ async function apiGet(pathname, query, params, opts) {
   } catch (eNet) {
     throw eNet;
   }
-  if (data && data.success === 1 && cacheKey) {
-    await writeAnonCache(cacheKey, data);
+  // 缓存统一存「解包后的 data.data」，命中后可直接 return（与正常路径返回形态一致）
+  if (data && data.success === 1) {
+    if (cacheKey) await writeAnonCache(cacheKey, data.data);
   }
   if (!data || data.success !== 1) {
     var failMsg = (data && data.message) || "API 请求失败: " + pathname;
     var action = String((data && data.action) || "");
     var authWall = /JWTVerificationError|請登錄|请登录|請登录|未登錄|未登录/i.test(action + " " + failMsg);
-    // 匿名公开接口撞到登录墙：仅复用已有令牌重试一次，绝不触发新登录
-    if (!needAuth && !jwtRetryDone && authWall && cachedJdbToken(params)) {
+    // 关键机制：登录后服务端把 device_uuid 绑定账号，已绑定设备的匿名请求会被
+    // Invalid Signature 伪装拒绝。匿名请求撞到签名伪装/登录墙时，有 Token 就带 Token 重试一次
+    var sigMask = /invalid\s*signature|签名无效|签名错误/i.test(action + " " + failMsg);
+    if (!needAuth && !jwtRetryDone && hasToken && (authWall || sigMask)) {
       ANON_AUTH_WALL_ROUTES[routeKey] = true;
       params = params || {};
       if (!params.apiToken) params.apiToken = cachedJdbToken(params);
       return apiGet(pathname, query, params, { auth: true, jwtRetryDone: true });
+    }
+    // 无 Token 可用的匿名请求：给准确提示（可能是限频或设备已绑定账号需登录）
+    if (!needAuth && !jwtRetryDone && sigMask && !hasToken) {
+      throw new Error("匿名请求被服务端拒绝（设备可能已绑定登录账号），请登录后使用或稍后再试");
     }
     // 服务端判定 token 失效（详情/磁力/搜索要登录，本地 7 天 TTL 未必感知）：
     // 强制重登换新 token 后重试一次，避免详情持续空白
@@ -5590,7 +5603,7 @@ async function loginWithPassword(params) {
  */
 async function checkLoginStatus(params) {
   params = await ensureGlobalParams(params || {});
-  var VERSION_TAG = "模块版本 5.2.0";
+  var VERSION_TAG = "模块版本 5.2.1";
   var token = String(
     (await resolveGlobalParamAsync("apiToken", params, LOGIN_TOKEN_ALIASES)) || ""
   ).trim();
