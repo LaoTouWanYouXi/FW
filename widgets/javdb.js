@@ -4851,11 +4851,16 @@ async function v2Request(method, pathname, queryObj, bodyForm, token) {
     if (payload && payload.success === 1) return payload;
     var action = String((payload && payload.action) || "");
     var failMsg = String((payload && payload.message) || "");
-    // 签名无效：不再自动重试自愈，立即清除本地设备凭据缓存并抛出友好错误，
-    // 由用户通过「重新登记签名」按钮手动恢复（避免限流风暴）
+    // 签名无效分两类处理：
+    // ① 带 Token 的请求（top250/搜索/详情/磁力）：真·签名问题，清缓存由用户点「重新登记签名」手动恢复
+    // ② 匿名请求（厂牌/女优榜单等 tags 系）：实为服务端按设备限频的伪装响应——换设备只会重置限流计数、陷入死循环。
+    //    此类不清设备、直接提示稍后再试，由本地缓存（10 分钟 TTL）消化重复请求
     if (/invalid\s*signature|签名无效|签名错误/i.test(action + " " + failMsg)) {
-      clearV2Device();
-      throw new Error("签名无效，已清除本地签名缓存。请到设置页点「重新登记签名」按钮后重试");
+      if (token) {
+        clearV2Device();
+        throw new Error("签名无效，已清除本地签名缓存。请到设置页点「重新登记签名」按钮后重试");
+      }
+      throw new Error("匿名接口请求过于频繁（服务端限频），请等几分钟后重试；不影响登录状态与已登录接口");
     }
     if (attempt === 0 && action === "DeviceExpired") {
       clearV2Device();
@@ -5034,6 +5039,27 @@ async function refreshJavdbTokenForRetry(params) {
 // 仅调用方显式传 { auth: true } 的接口（搜索/详情/磁力/TOP250）携带账号。
 var ANON_AUTH_WALL_ROUTES = {};
 
+/* 接口鉴权分级表（依据 2026-12-17 实测服务端响应）：
+ * 【强制登录】匿名请求必失败（服务端把「需登录」伪装成 Invalid Signature）：
+ *   /v2/search、/v1/movies/top、/v4/movies/:id、/v1/movies/:id/magnets|reviews、/v1/rankings*
+ * 【实测可匿名】/v1/movies/tags（厂牌/女优榜单）、/v1/movies/latest（最新）
+ * 有登录 Token 时一律携带（账号通道稳定，避开匿名限频）；无 Token 时可匿名接口匿名走 */
+var AUTH_REQUIRED_ROUTE_PATTERNS = [
+  /^\/v2\/search$/,
+  /^\/v1\/movies\/top$/,
+  /^\/v4\/movies\/[^/]+$/,
+  /^\/v1\/movies\/[^/]+\/(magnets|reviews)$/,
+  /^\/v1\/rankings($|\/)/,
+];
+
+function routeNeedsAuthToken(pathname) {
+  var p = String(pathname || "").split("?")[0];
+  for (var i = 0; i < AUTH_REQUIRED_ROUTE_PATTERNS.length; i++) {
+    if (AUTH_REQUIRED_ROUTE_PATTERNS[i].test(p)) return true;
+  }
+  return false;
+}
+
 function anonApiRouteKey(pathname) {
   var p = String(pathname || "").split("?")[0];
   if (/^\/v1\/movies\/[^/]+\/(reviews|magnets)$/.test(p)) {
@@ -5052,23 +5078,63 @@ function cachedJdbToken(params) {
   ).trim();
 }
 
+/* 匿名 GET 响应本地缓存：降低实际请求数（源头降频）。
+ * TTL 内重复加载同一列表直接回缓存，不发网络请求。 */
+var ANON_CACHE_TTL_MS = 10 * 60 * 1000; // 10 分钟
+function anonCacheKey(pathname, queryObj) {
+  var sorted = Object.keys(queryObj || {})
+    .sort()
+    .map(function (k) { return k + "=" + String(queryObj[k]); })
+    .join("&");
+  return "javdb.cache.anon." + pathname + "?" + sorted;
+}
+async function readAnonCache(key) {
+  try {
+    var raw = await readStoreAsync(key);
+    if (!raw) return null;
+    var box = JSON.parse(raw);
+    if (!box || !box.t || !box.payload) return null;
+    if (Date.now() - box.t > ANON_CACHE_TTL_MS) return null;
+    return box.payload;
+  } catch (e) { return null; }
+}
+async function writeAnonCache(key, payload) {
+  try {
+    await writeStoreAsync(key, JSON.stringify({ t: Date.now(), payload: payload }));
+  } catch (e) {}
+}
+
 async function apiGet(pathname, query, params, opts) {
   opts = opts && typeof opts === "object" ? opts : {};
-  var needAuth = !!opts.auth;
   var jwtRetryDone = !!opts.jwtRetryDone;
   var routeKey = anonApiRouteKey(pathname);
-  // 该公开接口此前撞过登录墙：本次运行内直接复用已存令牌，省掉一次注定失败的匿名请求；
-  // jwtRetryDone 置真以免回退失败又触发重登（浏览行为不登录化）
-  if (!needAuth && ANON_AUTH_WALL_ROUTES[routeKey] && cachedJdbToken(params)) {
+  var hasToken = !!cachedJdbToken(params);
+  // 鉴权分级：强制登录接口必须走账号通道；其余接口有 Token 就带（避开匿名限频），
+  // 未登录时保持匿名（可匿名接口正常，强制接口会失败但不触发登录）
+  var needAuth =
+    opts.auth === true ||
+    routeNeedsAuthToken(pathname) ||
+    (hasToken && opts.auth !== false);
+  if (!needAuth && ANON_AUTH_WALL_ROUTES[routeKey] && hasToken) {
     needAuth = true;
     jwtRetryDone = true;
   }
   var token = needAuth ? cachedJdbToken(params) : "";
+  // 匿名 GET：先查本地缓存，命中直接返回（不占请求配额）
+  var cacheKey = "";
+  if (!needAuth) {
+    cacheKey = anonCacheKey(pathname, sanitizeQuery(query));
+    var cached = await readAnonCache(cacheKey);
+    if (cached) return cached;
+  }
   var data;
   try {
     data = await v2Request("GET", pathname, sanitizeQuery(query), null, token);
   } catch (eNet) {
     throw eNet;
+  }
+  if (data && data.success === 1 && cacheKey) {
+    await writeAnonCache(cacheKey, data);
   }
   if (!data || data.success !== 1) {
     var failMsg = (data && data.message) || "API 请求失败: " + pathname;
@@ -16923,7 +16989,9 @@ async function fetchActressTagMovies(params, actressId) {
       page: page,
       limit: RANKING_PAGE_LIMIT,
     },
-    params
+    params,
+    // 有登录态就带 Token（账号通道稳定，避开匿名限频伪装签名错误）；未登录保持匿名
+    { auth: !!cachedJdbToken(params) }
   );
   return (data && data.movies) || [];
 }
@@ -17029,7 +17097,9 @@ async function loadMaker(params) {
         page: page,
         limit: RANKING_PAGE_LIMIT,
       },
-      params
+      params,
+      // 有登录态就带 Token：账号通道稳定，避开匿名限频伪装成签名错误的问题
+      { auth: !!cachedJdbToken(params) }
     );
     return enrichListMovies((data && data.movies) || [], params);
   } catch (error) {
@@ -17164,7 +17234,8 @@ async function loadLtxCrack(params) {
       var latest = await apiGet(
         "/v1/movies/latest",
         { page: page, filter_by: "uncensored" },
-        params
+        params,
+        { auth: !!cachedJdbToken(params) }
       );
       movies = (latest && latest.movies) || [];
     }
