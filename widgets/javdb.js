@@ -1310,7 +1310,7 @@ function firstEnumValue(options) {
 WidgetMetadata = {
   id: "forward.javdb",
   title: "JavDB",
-  version: "5.2.1",
+  version: "5.2.2",
   requiredVersion: "0.1.0",
   description: "JavDB：榜单/厂牌/分类浏览；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级；网页登录验证码回填",
   author: "老头",
@@ -5634,7 +5634,7 @@ async function loginWithPassword(params) {
  */
 async function checkLoginStatus(params) {
   params = await ensureGlobalParams(params || {});
-  var VERSION_TAG = "模块版本 5.2.1";
+  var VERSION_TAG = "模块版本 5.2.2";
   var token = String(
     (await resolveGlobalParamAsync("apiToken", params, LOGIN_TOKEN_ALIASES)) || ""
   ).trim();
@@ -5684,13 +5684,20 @@ async function checkLoginStatus(params) {
     );
     var savedAt = Number(await readFirstStoreAsync([TOKEN_SAVEDAT_KEY, TOKEN_SAVEDAT_KEY_ALT])) || 0;
     var when = savedAt ? new Date(savedAt).toLocaleString() : "未知";
+    var devId = String(readStore(JD_V2_DEVICE_ID_KEY) || "").trim();
+    var offMs = getClockOffsetMs();
     try {
       await Widget.alert({
         title: "登录状态正常",
         message:
           VERSION_TAG +
-          "\n\nToken 有效，已通过服务端校验。\n\nToken: " +
-          token.slice(0, 12) + "…(长度 " + token.length + ")\n缓存时间：" + when,
+          "\n\nToken 有效，已通过服务端校验。" +
+          "\n\nToken: " + token.slice(0, 12) + "…(长度 " + token.length + ")" +
+          "\n缓存时间：" + when +
+          "\n\n—— 签名诊断 ——" +
+          "\n设备 ID: " + (devId ? devId.slice(0, 24) + "…" : "(未登记)") +
+          "\n时钟偏差: " + (offMs ? Math.round(offMs / 1000) + " 秒（已自动校正）" : "无（本地时间正常）") +
+          "\n签名通道: " + (devId ? "设备签名正常" : "待登记"),
         confirmText: "好的",
       });
     } catch (e) {}
@@ -5700,19 +5707,27 @@ async function checkLoginStatus(params) {
     var invalid = /JWT|請登錄|请登录|登錄|失效|Unauthorized/i.test(msg);
     var tokenProfile =
       "Token: " + token.slice(0, 12) + "…(长度 " + token.length + "，含点 " + (token.match(/\./g) || []).length + " 个)";
+    var devId = String(readStore(JD_V2_DEVICE_ID_KEY) || "").trim();
+    var offMs = getClockOffsetMs();
     try {
       await Widget.alert({
         title: invalid ? "登录已失效" : "校验失败",
         message:
           VERSION_TAG +
           "\n\n" + tokenProfile +
+          "\n\n—— 签名诊断 ——" +
+          "\n设备 ID: " + (devId ? devId.slice(0, 24) + "…" : "(未登记)") +
+          "\n时钟偏差: " + (offMs ? Math.round(offMs / 1000) + " 秒（已自动校正）" : "无记录（未学到或本地时间正常）") +
           "\n\n服务端原始响应：" + msg +
           "\n\n" + (invalid
             ? "服务端判定 Token 无效。若 Token 长度明显偏短（正常 JWT 约 200-400 字符），说明回调传参被截断。"
-            : "网络或服务端异常，请稍后重试。"),
+            : /签名/i.test(msg)
+              ? "签名被拒：请先刷新任意首页模块让脚本学习时钟偏差，再点「重新登记签名」后重试。"
+              : "网络或服务端异常，请稍后重试。"),
         confirmText: "知道了",
       });
     } catch (e) {}
+    return { message: (invalid ? "登录已失效: " : "校验失败: ") + msg };
     return { message: (invalid ? "登录已失效: " : "校验失败: ") + msg };
   }
 }
@@ -17022,8 +17037,8 @@ async function fetchActressTagMovies(params, actressId) {
       limit: RANKING_PAGE_LIMIT,
     },
     params,
-    // 有登录态就带 Token（账号通道稳定，避开匿名限频伪装签名错误）；未登录保持匿名
-    { auth: !!cachedJdbToken(params) }
+    // Token 通道（用户实测：登录态下 tags 接口匿名必被签名伪装拒绝）
+    { auth: true }
   );
   return (data && data.movies) || [];
 }
@@ -17130,8 +17145,8 @@ async function loadMaker(params) {
         limit: RANKING_PAGE_LIMIT,
       },
       params,
-      // 有登录态就带 Token：账号通道稳定，避开匿名限频伪装成签名错误的问题
-      { auth: !!cachedJdbToken(params) }
+      // Token 通道（用户实测：登录态下 tags 接口匿名必被签名伪装拒绝）
+      { auth: true }
     );
     return enrichListMovies((data && data.movies) || [], params);
   } catch (error) {
