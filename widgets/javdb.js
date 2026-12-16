@@ -4645,6 +4645,19 @@ function hmacSha256Hex(key, message) {
 }
 
 /* 与 Go url.Values.Encode 一致的 query 转义（空格→+，!'()* 全部转义，键排序） */
+/* 安全延时：Rex 引擎无 setTimeout，直接放行不阻塞（仅用于重试退避） */
+function rexDelay(ms) {
+  return new Promise(function (resolve) {
+    try {
+      if (typeof setTimeout === "function") {
+        setTimeout(resolve, ms);
+        return;
+      }
+    } catch (e) {}
+    resolve();
+  });
+}
+
 function goQueryEscape(s) {
   var out = encodeURIComponent(String(s));
   out = out.replace(/%20/g, "+").replace(/!/g, "%21").replace(/'/g, "%27")
@@ -4747,7 +4760,7 @@ async function ensureV2Device() {
       } catch (e) {
         lastErr = e;
       }
-      await new Promise(function (r) { setTimeout(r, 600); });
+      await rexDelay(600);
     }
     throw lastErr || new Error("设备登记失败");
   })();
@@ -4939,9 +4952,7 @@ async function widgetHttp(method, url, options) {
       retry < 1 &&
       /timeout|timed?\s*out|超时|ECONN|network|网络|HTTP 5\d\d|HTTP 429/i.test(msg)
     ) {
-      await new Promise(function (resolve) {
-        setTimeout(resolve, 800);
-      });
+      await rexDelay(800);
       return widgetHttp(method, url, Object.assign({}, options, { retry: retry + 1 }));
     }
     throw error;
@@ -5344,9 +5355,7 @@ async function doLogin(username, password, verifyCode) {
       // 仅网络/服务端类失败重试；账密错误等业务失败直接抛出
       var retriable = /timeout|timed?\s*out|超时|ECONN|network|网络|无响应|无法解析|50\d|429/i.test(msg);
       if (!retriable || attempt >= JAVDB_LOGIN_RETRIES) break;
-      await new Promise(function (resolve) {
-        setTimeout(resolve, 1200);
-      });
+      await rexDelay(1200);
     }
   }
   throw lastErr;
@@ -17116,19 +17125,25 @@ async function loadLtxCrack(params) {
       movies = (latest && latest.movies) || [];
     }
 
-    movies = movies.filter(isLtxTitleMovie);
+    var searchSucceeded = movies.length > 0;
+    // 服务端已按 q=LTX 匹配；客户端过滤仅作兜底，过滤后为空时保留原始结果
+    var ltxFiltered = movies.filter(isLtxTitleMovie);
+    if (searchSucceeded && !ltxFiltered.length) ltxFiltered = movies;
+    movies = ltxFiltered;
     if (prefix) {
-      movies = movies.filter(function (m) {
+      var prefixFiltered = movies.filter(function (m) {
         var num = String(m.number || m.video_number || "").toLowerCase();
         return num.indexOf(prefix) === 0;
       });
+      if (prefixFiltered.length) movies = prefixFiltered;
     }
     if (year) {
-      movies = movies.filter(function (m) {
+      var yearFiltered = movies.filter(function (m) {
         return String(m.release_date || m.released_at || "").indexOf(year) === 0;
       });
+      if (yearFiltered.length) movies = yearFiltered;
     }
-    if (!movies.length) throw new Error("LTX 专区未找到影片（可尝试清空前缀/年份筛选）");
+    if (!movies.length) throw new Error("LTX 专区未找到影片（服务端无匹配数据）");
     return enrichListMovies(movies, params);
   } catch (error) {
     console.error("[javdb] LTX 专区失败:", (error && error.message) || error);
