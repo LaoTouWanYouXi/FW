@@ -4733,17 +4733,11 @@ function buildV2Headers(deviceId, deviceSecret, method, path, query, bodyStr, to
 }
 
 /* 设备登记（POST /api/v2/devices，AppKey 签名），失败自动重试 1 次 */
-var _v2DeviceRegisterBlockedUntil = 0; // 登记被限流后的冷却窗口，期间直接复用已有凭据/友好报错
 async function ensureV2Device() {
   var id = String(readStore(JD_V2_DEVICE_ID_KEY) || "").trim();
   var secret = String(readStore(JD_V2_DEVICE_SECRET_KEY) || "").trim();
   if (id && secret) return { device_id: id, device_secret: secret };
   if (_v2DeviceRegistering) return _v2DeviceRegistering;
-  // 冷却期内不再打登记接口：有旧凭据就复用（哪怕可能已失效），否则直接友好报错
-  if (Date.now() < _v2DeviceRegisterBlockedUntil) {
-    if (id || secret) return { device_id: id, device_secret: secret };
-    throw new Error("设备登记被限流（ReachedLimit），请等待几分钟后重试，无需重新登录");
-  }
   _v2DeviceRegistering = (async function () {
     var path = "/api/v2/devices";
     var url = API_BASE.replace(/\/api$/, "") + path;
@@ -4757,22 +4751,14 @@ async function ensureV2Device() {
           timeout: 20000,
         });
         var payload = parseApiPayload(resp);
-        var action = String((payload && payload.action) || "");
         var creds = payload && payload.data ? payload.data : payload;
         if (payload && payload.success === 1 && creds && creds.device_id && creds.device_secret) {
-          _v2DeviceRegisterBlockedUntil = 0;
           writeStore(JD_V2_DEVICE_ID_KEY, creds.device_id);
           writeStore(JD_V2_DEVICE_SECRET_KEY, creds.device_secret);
           return creds;
         }
-        // 限流：不再立刻补第二发（只会火上浇油），进入 3 分钟冷却
-        if (/ReachedLimit|too\s*frequent|频繁/i.test(action + " " + String((payload && payload.message) || ""))) {
-          _v2DeviceRegisterBlockedUntil = Date.now() + 3 * 60 * 1000;
-          throw new Error("设备登记被限流（ReachedLimit），请等几分钟后重试，登录状态不受影响");
-        }
         lastErr = new Error("设备登记响应异常: " + JSON.stringify(payload || {}).slice(0, 200));
       } catch (e) {
-        if (/限流/.test(String((e && e.message) || e))) throw e;
         lastErr = e;
       }
       await rexDelay(600);
@@ -4798,7 +4784,6 @@ function clearV2Device() {
 async function reRegisterSignature(params) {
   var before = String(readStore(JD_V2_DEVICE_ID_KEY) || "").trim();
   clearV2Device();
-  _v2DeviceRegisterBlockedUntil = 0; // 手动触发时无视限流冷却
   try {
     var device = await ensureV2Device();
     try {
@@ -5040,16 +5025,19 @@ async function refreshJavdbTokenForRetry(params) {
 var ANON_AUTH_WALL_ROUTES = {};
 
 /* 接口鉴权分级表（依据 2026-12-17 实测服务端响应）：
- * 【强制登录】匿名请求必失败（服务端把「需登录」伪装成 Invalid Signature）：
- *   /v2/search、/v1/movies/top、/v4/movies/:id、/v1/movies/:id/magnets|reviews、/v1/rankings*
- * 【实测可匿名】/v1/movies/tags（厂牌/女优榜单）、/v1/movies/latest（最新）
- * 有登录 Token 时一律携带（账号通道稳定，避开匿名限频）；无 Token 时可匿名接口匿名走 */
+ * 【Token 通道】以下接口匿名易被服务端以 Invalid Signature 伪装限频/拒访，
+ *   有登录 Token 一律携带：/v2/search、/v1/movies/top、/v4/movies/:id、
+ *   /v1/movies/:id/magnets|reviews、/v1/rankings*、/v1/movies/tags（厂牌/女优榜单/新人榜）、
+ *   /v1/movies/latest（最新/LTX回退）
+ * 未登录时回退匿名请求（可匿名接口仍可用，强制接口失败但不触发登录） */
 var AUTH_REQUIRED_ROUTE_PATTERNS = [
   /^\/v2\/search$/,
   /^\/v1\/movies\/top$/,
   /^\/v4\/movies\/[^/]+$/,
   /^\/v1\/movies\/[^/]+\/(magnets|reviews)$/,
   /^\/v1\/rankings($|\/)/,
+  /^\/v1\/movies\/tags$/,
+  /^\/v1\/movies\/latest$/,
 ];
 
 function routeNeedsAuthToken(pathname) {
