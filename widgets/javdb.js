@@ -1321,6 +1321,7 @@ WidgetMetadata = {
   globalActions: [
     { id: "webLogin", title: "网页登录（验证码回填）", functionName: "openWebLogin" },
     { id: "checkLogin", title: "检查登录状态", functionName: "checkLoginStatus" },
+    { id: "reRegisterSignature", title: "重新登记签名", functionName: "reRegisterSignature" },
   ],
   globalParams: [
     {
@@ -4732,11 +4733,17 @@ function buildV2Headers(deviceId, deviceSecret, method, path, query, bodyStr, to
 }
 
 /* 设备登记（POST /api/v2/devices，AppKey 签名），失败自动重试 1 次 */
+var _v2DeviceRegisterBlockedUntil = 0; // 登记被限流后的冷却窗口，期间直接复用已有凭据/友好报错
 async function ensureV2Device() {
   var id = String(readStore(JD_V2_DEVICE_ID_KEY) || "").trim();
   var secret = String(readStore(JD_V2_DEVICE_SECRET_KEY) || "").trim();
   if (id && secret) return { device_id: id, device_secret: secret };
   if (_v2DeviceRegistering) return _v2DeviceRegistering;
+  // 冷却期内不再打登记接口：有旧凭据就复用（哪怕可能已失效），否则直接友好报错
+  if (Date.now() < _v2DeviceRegisterBlockedUntil) {
+    if (id || secret) return { device_id: id, device_secret: secret };
+    throw new Error("设备登记被限流（ReachedLimit），请等待几分钟后重试，无需重新登录");
+  }
   _v2DeviceRegistering = (async function () {
     var path = "/api/v2/devices";
     var url = API_BASE.replace(/\/api$/, "") + path;
@@ -4750,14 +4757,22 @@ async function ensureV2Device() {
           timeout: 20000,
         });
         var payload = parseApiPayload(resp);
+        var action = String((payload && payload.action) || "");
         var creds = payload && payload.data ? payload.data : payload;
         if (payload && payload.success === 1 && creds && creds.device_id && creds.device_secret) {
+          _v2DeviceRegisterBlockedUntil = 0;
           writeStore(JD_V2_DEVICE_ID_KEY, creds.device_id);
           writeStore(JD_V2_DEVICE_SECRET_KEY, creds.device_secret);
           return creds;
         }
+        // 限流：不再立刻补第二发（只会火上浇油），进入 3 分钟冷却
+        if (/ReachedLimit|too\s*frequent|频繁/i.test(action + " " + String((payload && payload.message) || ""))) {
+          _v2DeviceRegisterBlockedUntil = Date.now() + 3 * 60 * 1000;
+          throw new Error("设备登记被限流（ReachedLimit），请等几分钟后重试，登录状态不受影响");
+        }
         lastErr = new Error("设备登记响应异常: " + JSON.stringify(payload || {}).slice(0, 200));
       } catch (e) {
+        if (/限流/.test(String((e && e.message) || e))) throw e;
         lastErr = e;
       }
       await rexDelay(600);
@@ -4776,11 +4791,43 @@ function clearV2Device() {
   writeStore(JD_V2_DEVICE_SECRET_KEY, "");
 }
 
+/**
+ * 自定义按钮：重新登记签名
+ * 立即清除本地设备凭据缓存并重新登记，成功/失败均弹窗提示。
+ */
+async function reRegisterSignature(params) {
+  var before = String(readStore(JD_V2_DEVICE_ID_KEY) || "").trim();
+  clearV2Device();
+  _v2DeviceRegisterBlockedUntil = 0; // 手动触发时无视限流冷却
+  try {
+    var device = await ensureV2Device();
+    try {
+      await Widget.alert({
+        title: "重新登记成功",
+        message:
+          "签名凭据已刷新。\n\n旧设备 ID: " + (before ? before.slice(0, 24) + "…" : "(空)") +
+          "\n新设备 ID: " + String(device.device_id || "").slice(0, 24) + "…\n\n现在可以重新加载各模块了。",
+        confirmText: "好的",
+      });
+    } catch (e) {}
+    return { message: "重新登记签名成功", refresh: true };
+  } catch (err) {
+    var msg = String((err && err.message) || err || "未知错误");
+    try {
+      await Widget.alert({
+        title: "重新登记失败",
+        message: msg + "\n\n若是限流（ReachedLimit）请等几分钟后再次点击；登录状态不受影响。",
+        confirmText: "知道了",
+      });
+    } catch (e) {}
+    return { message: "重新登记签名失败: " + msg };
+  }
+}
+
 /* 带设备签名的 GET/POST（DeviceExpired 时自动重登设备重试一次） */
 async function v2Request(method, pathname, queryObj, bodyForm, token) {
   var extraQuery = queryObj || {};
   var attempt = 0;
-  var sigRetryDone = false;
   while (true) {
     var query = buildV2Query(extraQuery);
     var bodyStr = "";
@@ -4804,15 +4851,11 @@ async function v2Request(method, pathname, queryObj, bodyForm, token) {
     if (payload && payload.success === 1) return payload;
     var action = String((payload && payload.action) || "");
     var failMsg = String((payload && payload.message) || "");
-    // 自愈：本地设备凭据损坏/被服务端吊销时报 Invalid Signature（不带 DeviceExpired action），
-    // 清缓存强制重新登记设备后重试一次，避免坏凭据永久卡死所有模块
-    if (
-      !sigRetryDone &&
-      /invalid\s*signature|签名无效|签名错误/i.test(action + " " + failMsg)
-    ) {
+    // 签名无效：不再自动重试自愈，立即清除本地设备凭据缓存并抛出友好错误，
+    // 由用户通过「重新登记签名」按钮手动恢复（避免限流风暴）
+    if (/invalid\s*signature|签名无效|签名错误/i.test(action + " " + failMsg)) {
       clearV2Device();
-      sigRetryDone = true;
-      continue;
+      throw new Error("签名无效，已清除本地签名缓存。请到设置页点「重新登记签名」按钮后重试");
     }
     if (attempt === 0 && action === "DeviceExpired") {
       clearV2Device();
@@ -8860,6 +8903,7 @@ if (typeof module !== "undefined" && module.exports) {
     loadDetail: loadDetail,
     loginAccount: loginAccount,
     openWebLogin: openWebLogin,
+    reRegisterSignature: reRegisterSignature,
     checkLoginStatus: checkLoginStatus,
     onLoginCodeCallback: onLoginCodeCallback,
     doLogin: doLogin,
@@ -17189,10 +17233,14 @@ var CURATED_KEYWORD_SETS = {
  */
 async function loadCuratedClassics(params) {
   try {
-    params = await ensureApiSession(params || {});
-    var page = Number((params && params.page) || 1) || 1;
     var column = String((params && params.curated_column) || "curated-top20-superstars").trim();
     var sortBy = String((params && params.sort_by) || "source").toLowerCase();
+
+    // TOP20 只走匿名 tags 接口：无需登录
+    if (column !== "curated-top20-superstars") {
+      params = await ensureApiSession(params || {});
+    }
+    var page = Number((params && params.page) || 1) || 1;
 
     var pickSort = function (movies) {
       if (sortBy === "score") {
