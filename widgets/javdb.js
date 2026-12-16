@@ -4706,7 +4706,9 @@ function cachedV2DeviceUUID() {
 
 /* v2 四头构造（含 UA；token 可选） */
 function buildV2Headers(deviceId, deviceSecret, method, path, query, bodyStr, token, acceptLang) {
-  var ts = Math.floor(Date.now() / 1000).toString();
+  /* 时钟偏移自校准：手机本地时间若偏差超过服务端容差，所有签名都会失效。
+   * 从服务端响应 Date 头学习偏差（>5s 才采纳），签名时间戳自动校正 */
+  var ts = Math.floor((Date.now() + getClockOffsetMs()) / 1000).toString();
   var nonce = (function () {
     var s = "";
     for (var i = 0; i < 32; i++) s += "0123456789abcdef".charAt((Math.random() * 16) | 0);
@@ -4732,6 +4734,31 @@ function buildV2Headers(deviceId, deviceSecret, method, path, query, bodyStr, to
   return headers;
 }
 
+/* 时钟偏移缓存（毫秒，server - local），存 Widget.storage 跨运行生效 */
+var CLOCK_OFFSET_KEY = "javdb.clockOffsetMs";
+var _clockOffsetMs = null;
+function getClockOffsetMs() {
+  if (_clockOffsetMs !== null) return _clockOffsetMs;
+  var raw = Number(readStore(CLOCK_OFFSET_KEY));
+  _clockOffsetMs = isNaN(raw) ? 0 : raw;
+  return _clockOffsetMs;
+}
+function learnClockOffset(serverDateHeader) {
+  try {
+    var ms = Date.parse(String(serverDateHeader || ""));
+    if (isNaN(ms)) return;
+    var offset = ms - Date.now();
+    if (Math.abs(offset) < 5000) {
+      _clockOffsetMs = 0;
+      if (readStore(CLOCK_OFFSET_KEY) !== "0") writeStore(CLOCK_OFFSET_KEY, "0");
+      return;
+    }
+    _clockOffsetMs = offset;
+    writeStore(CLOCK_OFFSET_KEY, String(Math.round(offset)));
+    console.log("[javdb] 检测到本地时钟偏差 " + Math.round(offset / 1000) + "s，签名时间戳已自动校正");
+  } catch (e) {}
+}
+
 /* 设备登记（POST /api/v2/devices，AppKey 签名），失败自动重试 1 次 */
 async function ensureV2Device() {
   var id = String(readStore(JD_V2_DEVICE_ID_KEY) || "").trim();
@@ -4750,6 +4777,8 @@ async function ensureV2Device() {
           allow_redirects: true,
           timeout: 20000,
         });
+        // 设备登记响应同样学习服务端时钟
+        learnClockOffset(getHeaderCI(resp, "date") || getHeaderCI(resp, "Date"));
         var payload = parseApiPayload(resp);
         var creds = payload && payload.data ? payload.data : payload;
         if (payload && payload.success === 1 && creds && creds.device_id && creds.device_secret) {
@@ -4833,6 +4862,8 @@ async function v2Request(method, pathname, queryObj, bodyForm, token) {
       timeout: 30000,
       body: method === "POST" ? bodyStr : undefined,
     });
+    // 每次响应学习服务端时钟（Date 头），偏差>5s 时自动校正签名时间戳
+    learnClockOffset(getHeaderCI(resp, "date") || getHeaderCI(resp, "Date"));
     var payload = parseApiPayload(resp);
     if (payload && payload.success === 1) return payload;
     var action = String((payload && payload.action) || "");
