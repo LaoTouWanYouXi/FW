@@ -29,7 +29,7 @@
 
 /* ========================= Config ========================= */
 
-var API_BASE = "https://jdforrepam.com/api";
+var API_BASE = "https://apidd.spthgb.com/api";
 var API_SITE = "https://javdb.com";
 var JD_SIG_SALT = "lpw6vgqzsp";
 var JD_SIG_KEY =
@@ -72,10 +72,10 @@ var DEVICE_DEFAULTS = {
   device_name: "iPhone",
   device_model: "iPhone15,2",
   platform: "ios",
-  system_version: "13",
-  app_version: "1.9.44",
-  app_version_number: "10944",
-  app_channel: "official",
+  system_version: "17.0",
+  app_version: "1.9.8",
+  app_version_number: "198",
+  app_channel: "AppStore",
 };
 
 /* ===== module: 15-visual-browse-modules.js ===== */
@@ -1310,7 +1310,7 @@ function firstEnumValue(options) {
 WidgetMetadata = {
   id: "forward.javdb",
   title: "JavDB",
-  version: "5.0.5",
+  version: "5.1.0",
   requiredVersion: "0.1.0",
   description: "JavDB：榜单/厂牌/分类浏览；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级；网页登录验证码回填",
   author: "老头",
@@ -4465,351 +4465,276 @@ function buildJdSignature() {
   return ts + "." + JD_SIG_SALT + "." + md5Hex(ts + JD_SIG_KEY, true);
 }
 
-/* ===== X-JD v2 签名（App 1.9.44）=====
- * 2026-12 服务端停用旧 jdsignature（旧签名请求一律返回
- * UpgradeRequired「請更新 App 到最新版本後再試」），改为 X-JD v2：
- * 先 POST /api/v2/devices 用应用密钥登记设备，拿到 device_id/device_secret，
- * 之后每个请求用设备密钥做 HMAC-SHA256 签名，公共参数随 query/form 一并发送。
- * 待签串（8 行，\n 连接，末尾无换行）：
- * JD2 / METHOD / path / urlencoded query / sha256hex(body) / ts / nonce / device_id
- */
-var XJD_APP_KEY_ID = "zgderkluz0";
-var XJD_APP_KEY =
-  "e1184d85e8e82e466ecc6d6932462eeae0ef6856f15288222234d107b1f812b6";
-var XJD_APP_VERSION = "1.9.44";
-var XJD_APP_VERSION_NUMBER = "10944";
-var XJD_DEVICE_ID_KEY = "javdb.global.xjdDeviceId";
-var XJD_DEVICE_SECRET_KEY = "javdb.global.xjdDeviceSecret";
-var _xjdDevicePromise = null;
-var _xjdDeviceCache = null;
+/* ===== X-JD v2 签名（2026-12-15 服务端全端点切换，参考 javdb-cli issue #132 / PR #134）===== */
+var JD_V2_APP_KEY_ID = "zgderkluz0";
+var JD_V2_APP_KEY = "e1184d85e8e82e466ecc6d6932462eeae0ef6856f15288222234d107b1f812b6";
+var JD_V2_UA = "Dart/3.14 (dart:io)";
+var JD_V2_DEVICE_ID_KEY = "javdb.device.id";
+var JD_V2_DEVICE_SECRET_KEY = "javdb.device.secret";
+var JD_V2_DEVICE_UUID_KEY = "javdb.device.uuid";
+var _v2DeviceRegistering = null;
 
-function xjdUtf8Bytes(text) {
-  var bin = utf8ToBinary(String(text || ""));
-  var out = [];
-  for (var i = 0; i < bin.length; i++) out.push(bin.charCodeAt(i) & 0xff);
-  return out;
-}
-
-function xjdBytesToHex(bytes) {
-  var out = "";
-  for (var i = 0; i < bytes.length; i++) {
-    var h = bytes[i].toString(16);
-    out += h.length === 1 ? "0" + h : h;
+/* 纯 JS SHA-256（输入 UTF-8 字符串，输出小写 hex；latin1=true 时按 latin1 字节处理二进制串） */
+function sha256Hex(str, latin1) {
+  function utf8Bytes(s) {
+    if (latin1) {
+      var lb = [];
+      for (var li = 0; li < s.length; li++) lb.push(s.charCodeAt(li) & 0xff);
+      return lb;
+    }
+    var out = [];
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+      else if (c < 0xd800 || c >= 0xe000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else {
+        c = 0x10000 + ((c - 0xd800) << 10) + (s.charCodeAt(++i) - 0xdc00);
+        out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      }
+    }
+    return out;
   }
-  return out;
-}
-
-/* 纯 JS SHA-256（输入字节数组，输出字节数组），引擎无 crypto 时也能签名 */
-function xjdSha256Bytes(input) {
+  function rotr(x, n) { return (x >>> n) | (x << (32 - n)); }
   var K = [
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
-    0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
-    0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
-    0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
-    0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
-    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-    0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
-    0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
-    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
   ];
-  var H = [
-    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,
-    0x1f83d9ab, 0x5be0cd19,
-  ];
-  var bytes = input.slice();
+  var H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+  var bytes = utf8Bytes(str);
   var bitLen = bytes.length * 8;
   bytes.push(0x80);
   while (bytes.length % 64 !== 56) bytes.push(0);
-  // 64 位大端长度（本场景长度远小于 2^32，高 32 位为 0）
-  bytes.push(0, 0, 0, 0);
-  bytes.push(
-    (bitLen >>> 24) & 0xff,
-    (bitLen >>> 16) & 0xff,
-    (bitLen >>> 8) & 0xff,
-    bitLen & 0xff
-  );
-  function rotr(x, n) {
-    return (x >>> n) | (x << (32 - n));
-  }
-  var w = new Array(64);
+  for (var i = 7; i >= 0; i--) bytes.push((bitLen / Math.pow(2, i * 8)) & 0xff);
   for (var block = 0; block < bytes.length; block += 64) {
-    var t;
-    for (t = 0; t < 16; t++) {
-      var i = block + t * 4;
-      w[t] =
-        (bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3];
+    var w = [];
+    for (var t = 0; t < 16; t++) {
+      w[t] = (bytes[block + t*4] << 24) | (bytes[block + t*4 + 1] << 16) | (bytes[block + t*4 + 2] << 8) | bytes[block + t*4 + 3];
     }
-    for (t = 16; t < 64; t++) {
-      var s0 = rotr(w[t - 15], 7) ^ rotr(w[t - 15], 18) ^ (w[t - 15] >>> 3);
-      var s1 = rotr(w[t - 2], 17) ^ rotr(w[t - 2], 19) ^ (w[t - 2] >>> 10);
-      w[t] = (w[t - 16] + s0 + w[t - 7] + s1) | 0;
+    for (var t2 = 16; t2 < 64; t2++) {
+      var s0 = rotr(w[t2-15],7) ^ rotr(w[t2-15],18) ^ (w[t2-15] >>> 3);
+      var s1 = rotr(w[t2-2],17) ^ rotr(w[t2-2],19) ^ (w[t2-2] >>> 10);
+      w[t2] = (w[t2-16] + s0 + w[t2-7] + s1) | 0;
     }
-    var a = H[0], b = H[1], c = H[2], d = H[3];
-    var e = H[4], f = H[5], g = H[6], h = H[7];
-    for (t = 0; t < 64; t++) {
-      var S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+    var a=H[0],b=H[1],c=H[2],d=H[3],e=H[4],f=H[5],g=H[6],h=H[7];
+    for (var t3 = 0; t3 < 64; t3++) {
+      var S1 = rotr(e,6) ^ rotr(e,11) ^ rotr(e,25);
       var ch = (e & f) ^ (~e & g);
-      var temp1 = (h + S1 + ch + K[t] + w[t]) | 0;
-      var S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      var temp1 = (h + S1 + ch + K[t3] + w[t3]) | 0;
+      var S0 = rotr(a,2) ^ rotr(a,13) ^ rotr(a,22);
       var maj = (a & b) ^ (a & c) ^ (b & c);
       var temp2 = (S0 + maj) | 0;
-      h = g; g = f; f = e;
-      e = (d + temp1) | 0;
-      d = c; c = b; b = a;
-      a = (temp1 + temp2) | 0;
+      h=g; g=f; f=e; e=(d + temp1) | 0; d=c; c=b; b=a; a=(temp1 + temp2) | 0;
     }
-    H[0] = (H[0] + a) | 0;
-    H[1] = (H[1] + b) | 0;
-    H[2] = (H[2] + c) | 0;
-    H[3] = (H[3] + d) | 0;
-    H[4] = (H[4] + e) | 0;
-    H[5] = (H[5] + f) | 0;
-    H[6] = (H[6] + g) | 0;
-    H[7] = (H[7] + h) | 0;
+    H[0]=(H[0]+a)|0; H[1]=(H[1]+b)|0; H[2]=(H[2]+c)|0; H[3]=(H[3]+d)|0;
+    H[4]=(H[4]+e)|0; H[5]=(H[5]+f)|0; H[6]=(H[6]+g)|0; H[7]=(H[7]+h)|0;
   }
-  var out = [];
-  for (var j = 0; j < 8; j++) {
-    out.push(
-      (H[j] >>> 24) & 0xff,
-      (H[j] >>> 16) & 0xff,
-      (H[j] >>> 8) & 0xff,
-      H[j] & 0xff
-    );
-  }
+  var out = "";
+  for (var j = 0; j < 8; j++) out += ("00000000" + ((H[j] >>> 0).toString(16))).slice(-8);
   return out;
 }
 
-function xjdSha256Hex(text) {
-  return xjdBytesToHex(xjdSha256Bytes(xjdUtf8Bytes(text)));
-}
-
-function xjdHmacSha256Hex(keyText, msgText) {
-  var key = xjdUtf8Bytes(keyText);
-  if (key.length > 64) key = xjdSha256Bytes(key);
-  while (key.length < 64) key.push(0);
-  var ipad = [];
-  var opad = [];
-  for (var i = 0; i < 64; i++) {
-    ipad.push(key[i] ^ 0x36);
-    opad.push(key[i] ^ 0x5c);
-  }
-  var inner = xjdSha256Bytes(ipad.concat(xjdUtf8Bytes(msgText)));
-  return xjdBytesToHex(xjdSha256Bytes(opad.concat(inner)));
-}
-
-var _xjdNonceCounter = 0;
-function xjdNonce() {
-  var bytes = [];
-  try {
-    if (typeof crypto !== "undefined" && crypto.getRandomValues) {
-      var arr = new Uint8Array(16);
-      crypto.getRandomValues(arr);
-      for (var i = 0; i < arr.length; i++) bytes.push(arr[i]);
-      return xjdBytesToHex(bytes);
+/* HMAC-SHA256（key/消息均按 UTF-8 字符串处理，输出小写 hex） */
+function hmacSha256Hex(key, message) {
+  var blockLen = 64;
+  function utf8Bytes(s) {
+    var out = [];
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+      else if (c < 0xd800 || c >= 0xe000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else {
+        c = 0x10000 + ((c - 0xd800) << 10) + (s.charCodeAt(++i) - 0xdc00);
+        out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      }
     }
-  } catch (e) {}
-  _xjdNonceCounter++;
-  var seed =
-    Date.now() + ":" + _xjdNonceCounter + ":" + Math.random() + ":" +
-    Math.random() + ":" + ensureDeviceUuid();
-  return xjdSha256Hex(seed).slice(0, 32);
-}
-
-/* 与 Go url.Values.Encode 一致：键排序 + QueryEscape（空格为 +） */
-function xjdFormEncode(obj) {
-  var keys = Object.keys(obj || {}).sort();
-  var parts = [];
-  for (var i = 0; i < keys.length; i++) {
-    var val = obj[keys[i]];
-    if (val === undefined || val === null || val === "") continue;
-    var esc = function (s) {
-      return encodeURIComponent(String(s))
-        .replace(/%20/g, "+")
-        .replace(/[!\'()*]/g, function (ch) {
-          return "%" + ch.charCodeAt(0).toString(16).toUpperCase();
-        });
-    };
-    parts.push(esc(keys[i]) + "=" + esc(val));
+    return out;
   }
-  return parts.join("&");
+  function xorPad(kb, val) {
+    var p = kb.slice();
+    while (p.length < blockLen) p.push(0);
+    for (var i = 0; i < blockLen; i++) p[i] ^= val;
+    var s = "";
+    for (var j = 0; j < p.length; j++) s += String.fromCharCode(p[j]);
+    return s;
+  }
+  var kb = utf8Bytes(key);
+  if (kb.length > blockLen) {
+    var kh = sha256Hex(key);
+    kb = [];
+    for (var q = 0; q < 32; q++) kb.push(parseInt(kh.substr(q * 2, 2), 16));
+  }
+  var inner = xorPad(kb, 0x36);
+  var outer = xorPad(kb, 0x5c);
+  var innerHex = sha256Hex(inner + message, true);
+  return sha256Hex(outer + (function () {
+    var s = "";
+    for (var i = 0; i < 32; i++) s += String.fromCharCode(parseInt(innerHex.substr(i * 2, 2), 16));
+    return s;
+  })(), true);
 }
 
-function xjdPublicParams() {
-  return {
+/* 与 Go url.Values.Encode 一致的 query 转义（空格→+，!'()* 全部转义，键排序） */
+function goQueryEscape(s) {
+  var out = encodeURIComponent(String(s));
+  out = out.replace(/%20/g, "+").replace(/!/g, "%21").replace(/'/g, "%27")
+           .replace(/\(/g, "%28").replace(/\)/g, "%29").replace(/\*/g, "%2A");
+  return out;
+}
+
+/* 公共参数 + 业务参数合并为规范化 query（排序后 & 连接；空值跳过） */
+function buildV2Query(extra) {
+  var merged = {
     app_channel: "official",
-    app_version: XJD_APP_VERSION,
-    app_version_number: XJD_APP_VERSION_NUMBER,
+    app_version: "1.9.44",
+    app_version_number: "10944",
     platform: "android",
     system_version: "13",
     device_model: "Pixel 6",
     device_name: "Pixel",
-    device_uuid: ensureDeviceUuid(),
+    device_uuid: cachedV2DeviceUUID(),
   };
+  if (extra) {
+    Object.keys(extra).forEach(function (k) {
+      var v = extra[k];
+      if (v === undefined || v === null || v === "") return;
+      merged[k] = String(v);
+    });
+  }
+  var parts = [];
+  Object.keys(merged).sort().forEach(function (k) {
+    parts.push(goQueryEscape(k) + "=" + goQueryEscape(merged[k]));
+  });
+  return parts.join("&");
 }
 
-function xjdSign(id, secret, method, signPath, query, body, ts, nonce) {
-  var message = [
-    "JD2",
-    method,
-    signPath,
-    query || "",
-    xjdSha256Hex(body || ""),
-    String(ts),
-    nonce,
-    id,
-  ].join("\n");
-  return xjdHmacSha256Hex(secret, message);
+function cachedV2DeviceUUID() {
+  var u = String(readStore(JD_V2_DEVICE_UUID_KEY) || "").trim();
+  if (!u) {
+    u = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (ch) {
+      var r = (Math.random() * 16) | 0;
+      return (ch === "x" ? r : (r & 0x3) | 0x8).toString(16);
+    });
+    writeStore(JD_V2_DEVICE_UUID_KEY, u);
+  }
+  return u;
 }
 
-function xjdHeaders(id, secret, method, signPath, query, body, params, withAuth, isRegister) {
-  var ts = Math.floor(Date.now() / 1000);
-  var nonce = xjdNonce();
+/* v2 四头构造（含 UA；token 可选） */
+function buildV2Headers(deviceId, deviceSecret, method, path, query, bodyStr, token, acceptLang) {
+  var ts = Math.floor(Date.now() / 1000).toString();
+  var nonce = (function () {
+    var s = "";
+    for (var i = 0; i < 32; i++) s += "0123456789abcdef".charAt((Math.random() * 16) | 0);
+    return s;
+  })();
+  var bodyHash = sha256Hex(bodyStr || "");
+  var message = ["JD2", method, path, query, bodyHash, ts, nonce, deviceId].join("\n");
+  var sign = hmacSha256Hex(deviceSecret, message);
   var headers = {
-    "x-jd-ts": String(ts),
+    "x-jd-ts": ts,
     "x-jd-nonce": nonce,
-    "x-jd-sign": xjdSign(id, secret, method, signPath, query, body, ts, nonce),
-    "accept-language": String((params && params.locale) || "zh"),
-    "user-agent": "Dart/3.14 (dart:io)",
+    "x-jd-sign": sign,
+    "user-agent": JD_V2_UA,
+    "accept-language": acceptLang || "en",
+    accept: "application/json",
   };
-  if (isRegister) headers["x-jd-key"] = id;
-  else headers["x-jd-device"] = id;
-  if (withAuth && !isRegister) {
-    var token = String(
-      (params && params.apiToken) ||
-        readStore("javdb.global.apiToken") ||
-        readStore("javdb_token") ||
-        ""
-    ).trim();
-    if (token) {
-      headers.Authorization = /^bearer\s+/i.test(token) ? token : "Bearer " + token;
-    }
+  if (deviceId !== JD_V2_APP_KEY_ID) headers["x-jd-device"] = deviceId;
+  else headers["x-jd-key"] = JD_V2_APP_KEY_ID;
+  if (token) {
+    if (/^bearer\s+/i.test(token)) headers.Authorization = token;
+    else headers.Authorization = "Bearer " + token;
   }
   return headers;
 }
 
-async function xjdRegisterDevice() {
-  var signPath = "/api/v2/devices";
-  // Rex 的 Widget.http.post 传空字符串 body 时实际发出的不是空 body，
-  // 与签名里的空 body 哈希对不上，服务端返回「無效的簽名」。
-  // 改为发送非空 form body 并按实际 body 签名；失败再试 JSON 形式。
-  var formBody = xjdFormEncode(xjdPublicParams());
-  var attempts = [
-    { body: formBody, signBody: formBody, contentType: "application/x-www-form-urlencoded" },
-    { body: "{}", signBody: "{}", contentType: "application/json" },
-    { body: {}, signBody: "{}", contentType: "application/json" },
-  ];
-  var payload = null;
-  var data = {};
-  for (var i = 0; i < attempts.length; i++) {
-    var headers = xjdHeaders(
-      XJD_APP_KEY_ID, XJD_APP_KEY, "POST", signPath, "", attempts[i].signBody, {}, false, true
-    );
-    headers["content-type"] = attempts[i].contentType;
-    var resp = await Widget.http.post(API_BASE + "/v2/devices", attempts[i].body, {
-      headers: headers,
-      timeout: 30000,
-    });
-    payload = parseApiPayload(resp);
-    data = (payload && payload.data) || {};
-    if (data.device_id && data.device_secret) break;
-    if (!payload || payload.action !== "InvalidAppKey") break;
-  }
-  if (!data.device_id || !data.device_secret) {
-    throw new Error(
-      "JavDB 设备登记失败" +
-        (payload && payload.message ? "：" + payload.message : "")
-    );
-  }
-  var creds = { deviceId: String(data.device_id), deviceSecret: String(data.device_secret) };
-  _xjdDeviceCache = creds;
-  writeStore(XJD_DEVICE_ID_KEY, creds.deviceId);
-  writeStore(XJD_DEVICE_SECRET_KEY, creds.deviceSecret);
-  await writeStoreAsync(XJD_DEVICE_ID_KEY, creds.deviceId);
-  await writeStoreAsync(XJD_DEVICE_SECRET_KEY, creds.deviceSecret);
-  return creds;
-}
-
-async function xjdDeviceCredentials(forceRegister) {
-  if (!forceRegister) {
-    if (_xjdDeviceCache) return _xjdDeviceCache;
-    var id = String((await readStoreAsync(XJD_DEVICE_ID_KEY)) || "").trim();
-    var secret = String((await readStoreAsync(XJD_DEVICE_SECRET_KEY)) || "").trim();
-    if (id && secret) {
-      _xjdDeviceCache = { deviceId: id, deviceSecret: secret };
-      return _xjdDeviceCache;
+/* 设备登记（POST /api/v2/devices，AppKey 签名），失败自动重试 1 次 */
+async function ensureV2Device() {
+  var id = String(readStore(JD_V2_DEVICE_ID_KEY) || "").trim();
+  var secret = String(readStore(JD_V2_DEVICE_SECRET_KEY) || "").trim();
+  if (id && secret) return { device_id: id, device_secret: secret };
+  if (_v2DeviceRegistering) return _v2DeviceRegistering;
+  _v2DeviceRegistering = (async function () {
+    var path = "/api/v2/devices";
+    var url = API_BASE.replace(/\/api$/, "") + path;
+    var lastErr = null;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        var headers = buildV2Headers(JD_V2_APP_KEY_ID, JD_V2_APP_KEY, "POST", path, "", "", "", "en");
+        var resp = await Widget.http.post(url, "", {
+          headers: headers,
+          allow_redirects: true,
+          timeout: 20000,
+        });
+        var payload = parseApiPayload(resp);
+        var creds = payload && payload.data ? payload.data : payload;
+        if (payload && payload.success === 1 && creds && creds.device_id && creds.device_secret) {
+          writeStore(JD_V2_DEVICE_ID_KEY, creds.device_id);
+          writeStore(JD_V2_DEVICE_SECRET_KEY, creds.device_secret);
+          return creds;
+        }
+        lastErr = new Error("设备登记响应异常: " + JSON.stringify(payload || {}).slice(0, 200));
+      } catch (e) {
+        lastErr = e;
+      }
+      await new Promise(function (r) { setTimeout(r, 600); });
     }
-  } else {
-    _xjdDeviceCache = null;
-    writeStore(XJD_DEVICE_ID_KEY, "");
-    writeStore(XJD_DEVICE_SECRET_KEY, "");
+    throw lastErr || new Error("设备登记失败");
+  })();
+  try {
+    return await _v2DeviceRegistering;
+  } finally {
+    _v2DeviceRegistering = null;
   }
-  if (!_xjdDevicePromise) {
-    _xjdDevicePromise = xjdRegisterDevice().finally(function () {
-      _xjdDevicePromise = null;
-    });
-  }
-  return _xjdDevicePromise;
 }
 
-/**
- * X-JD v2 签名请求。pathname 形如 /v1/movies/latest（不带 /api 前缀），
- * 签名 path 带 /api 前缀。GET 公共参数进 query，POST 进 form body。
- * 返回 { payload, resp }，业务失败不抛错，由调用方按 success/action 处理；
- * DeviceExpired 时自动重新登记设备并重放一次。
- */
-async function xjdSignedRequest(method, pathname, queryObj, formObj, params, withAuth) {
-  params = params || {};
-  var signPath = "/api" + pathname;
-  for (var attempt = 0; attempt < 2; attempt++) {
-    var creds = await xjdDeviceCredentials(attempt > 0);
-    var merged = xjdPublicParams();
-    var source = method === "POST" ? formObj || {} : queryObj || {};
-    Object.keys(source).forEach(function (key) {
-      var val = source[key];
-      if (val !== undefined && val !== null && val !== "") merged[key] = val;
-    });
-    var query = method === "POST" ? "" : xjdFormEncode(merged);
-    var body = method === "POST" ? xjdFormEncode(merged) : "";
-    var headers = xjdHeaders(
-      creds.deviceId, creds.deviceSecret, method, signPath, query, body,
-      params, withAuth, false
-    );
-    var resp;
+function clearV2Device() {
+  writeStore(JD_V2_DEVICE_ID_KEY, "");
+  writeStore(JD_V2_DEVICE_SECRET_KEY, "");
+}
+
+/* 带设备签名的 GET/POST（DeviceExpired 时自动重登设备重试一次） */
+async function v2Request(method, pathname, queryObj, bodyForm, token) {
+  var extraQuery = queryObj || {};
+  var attempt = 0;
+  while (true) {
+    var query = buildV2Query(extraQuery);
+    var bodyStr = "";
     if (method === "POST") {
-      headers["content-type"] = "application/x-www-form-urlencoded";
-      resp = await Widget.http.post(API_BASE + pathname, body, {
-        headers: headers,
-        timeout: 30000,
-      });
-    } else {
-      resp = await Widget.http.get(
-        API_BASE + pathname + (query ? "?" + query : ""),
-        { headers: headers, timeout: 30000 }
-      );
+      // POST：公共参数 + 业务参数全部进 form body，签名用同一份编码
+      bodyStr = buildV2Query(Object.assign({}, extraQuery, bodyForm || {}));
+      query = "";
     }
-    var payload = null;
-    try {
-      payload = parseApiPayload(resp);
-    } catch (eParse) {
-      payload = null;
-    }
-    if (
-      payload &&
-      (payload.action === "DeviceExpired" || payload.action === "InvalidAppKey") &&
-      attempt === 0
-    ) {
+    var device = await ensureV2Device();
+    var path = pathname.indexOf("/api/") === 0 ? pathname : "/api" + pathname;
+    var url = API_BASE.replace(/\/api$/, "") + path + (query ? "?" + query : "");
+    var headers = buildV2Headers(device.device_id, device.device_secret, method, path, query, bodyStr, token, "en");
+    if (method === "POST") headers["content-type"] = "application/x-www-form-urlencoded";
+    var resp = await widgetHttp(method, url, {
+      headers: headers,
+      allow_redirects: true,
+      timeout: 30000,
+      body: method === "POST" ? bodyStr : undefined,
+    });
+    var payload = parseApiPayload(resp);
+    if (payload && payload.success === 1) return payload;
+    var action = String((payload && payload.action) || "");
+    if (attempt === 0 && action === "DeviceExpired") {
+      clearV2Device();
+      attempt++;
       continue;
     }
-    var status = resp && (resp.status || resp.statusCode);
-    if (!payload && status && Number(status) >= 400) {
-      throw new Error("HTTP " + status + ": " + pathname);
-    }
-    return { payload: payload, resp: resp };
+    return payload;
   }
-  throw new Error("JavDB 请求失败: " + pathname);
 }
+
 
 function sanitizeQuery(query) {
   if (!query) return {};
@@ -4889,7 +4814,7 @@ async function widgetHttp(method, url, options) {
   try {
     // ForwardWidgets: get(url, options) / post(url, body, options)
     var httpOpts = {
-      headers: headerFactory(),
+      headers: options.headers || (options.headerFactory ? options.headerFactory() : {}),
       allow_redirects: true,
       timeout: options.timeout || 30000,
     };
@@ -5009,11 +4934,14 @@ async function apiGet(pathname, query, params, opts) {
     needAuth = true;
     jwtRetryDone = true;
   }
-  var result = await xjdSignedRequest(
-    "GET", pathname, sanitizeQuery(query), null, params, needAuth
-  );
-  var data = result.payload;
-  if (!data || !(data.success === 1 || data.success === true || data.success === "1")) {
+  var token = needAuth ? cachedJdbToken(params) : "";
+  var data;
+  try {
+    data = await v2Request("GET", pathname, sanitizeQuery(query), null, token);
+  } catch (eNet) {
+    throw eNet;
+  }
+  if (!data || data.success !== 1) {
     var failMsg = (data && data.message) || "API 请求失败: " + pathname;
     var action = String((data && data.action) || "");
     var authWall = /JWTVerificationError|請登錄|请登录|請登录|未登錄|未登录/i.test(action + " " + failMsg);
@@ -5038,8 +4966,17 @@ async function apiGet(pathname, query, params, opts) {
 }
 
 async function apiPost(pathname, body, params) {
-  var result = await xjdSignedRequest("POST", pathname, null, body || {}, params, false);
-  return { payload: result.payload, resp: result.resp };
+  // v2 协议：POST 为 form-urlencoded（公共+业务参数全在 body 内），旧 JSON 提交已被拒绝
+  var form = {};
+  var src = body || {};
+  Object.keys(src).forEach(function (k) {
+    var v = src[k];
+    if (v === undefined || v === null) return;
+    form[k] = typeof v === "object" ? JSON.stringify(v) : String(v);
+  });
+  var token = cachedJdbToken(params);
+  var payload = await v2Request("POST", pathname, null, form, token);
+  return { payload: payload, resp: null };
 }
 
 /* ===== module: 07-login.js ===== */
@@ -5090,9 +5027,9 @@ var LOGIN_DEVICE = {
   device_name: "MagnetBoard",
   device_model: "Server",
   platform: "ios",
-  system_version: "13",
-  app_version: "1.9.44",
-  app_version_number: "10944",
+  system_version: "17.4",
+  app_version: "official",
+  app_version_number: "1.9.29",
   app_channel: "official",
 };
 
@@ -5257,12 +5194,18 @@ async function persistLoginToken(token, fingerprint) {
 
 /** 单次登录请求：可视化版 doLogin 主体（POST /v1/sessions + jdSignature + Dart UA） */
 async function postLoginOnce(body) {
+  var signature = buildJdSignature();
   var resp;
-  var payload = null;
   try {
-    var result = await xjdSignedRequest("POST", "/v1/sessions", null, body, {}, false);
-    resp = result.resp;
-    payload = result.payload;
+    resp = await Widget.http.post(API_BASE + "/v1/sessions", body, {
+      headers: {
+        jdSignature: signature,
+        "User-Agent": "Dart/3.5 (dart:io)",
+        "Content-Type": "application/json",
+        accept: "application/json",
+      },
+      timeout: JAVDB_LOGIN_TIMEOUT_MS,
+    });
   } catch (err) {
     var msg = String((err && err.message) || err || "");
     if (msg.indexOf("400") !== -1) {
@@ -5271,8 +5214,17 @@ async function postLoginOnce(body) {
     throw new Error("JavDB 登录失败: " + (msg || "未知错误"));
   }
 
-  if (!payload) {
+  if (!resp || resp.data === undefined || resp.data === null) {
     throw new Error("服务器无响应");
+  }
+
+  var payload = typeof resp.data === "string" ? null : resp.data;
+  if (!payload) {
+    try {
+      payload = JSON.parse(resp.data);
+    } catch (e) {
+      throw new Error("登录响应无法解析");
+    }
   }
 
   if (payload.success === 1 && payload.data && payload.data.token) {
@@ -5292,17 +5244,19 @@ async function postLoginOnce(body) {
 }
 
 async function doLogin(username, password, verifyCode) {
-  // X-JD v2 登录为 form 提交，公共设备参数由签名层统一附加
-  var body = {
+  var body = Object.assign({}, LOGIN_DEVICE, {
+    device_uuid: ensureDeviceUuid(),
     username: username,
     password: password,
-  };
-  if (verifyCode && typeof verifyCode === "object") {
-    if (verifyCode.captcha) body.captcha = String(verifyCode.captcha).trim();
-    if (verifyCode.captcha_key) body.captcha_key = String(verifyCode.captcha_key).trim();
-  } else {
-    var code = String(verifyCode || "").trim();
-    if (code) body.captcha = code;
+  });
+  // 网页登录回填的验证码：同时携带常见字段名，由服务端择一校验
+  var code = String(verifyCode || "").trim();
+  if (code) {
+    body.captcha = code;
+    body.captcha_code = code;
+    body.otp_code = code;
+    body.verification_code = code;
+    body.code = code;
   }
 
   var lastErr = null;
@@ -5455,7 +5409,7 @@ async function loginWithPassword(params) {
  */
 async function checkLoginStatus(params) {
   params = await ensureGlobalParams(params || {});
-  var VERSION_TAG = "模块版本 5.0.5";
+  var VERSION_TAG = "模块版本 5.0.1";
   var token = String(
     (await resolveGlobalParamAsync("apiToken", params, LOGIN_TOKEN_ALIASES)) || ""
   ).trim();
