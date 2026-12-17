@@ -3130,7 +3130,7 @@ WidgetMetadata = {
         },
         { name: "ltx_number_prefix", title: "番号前缀", type: "input", value: "" },
         { name: "ltx_release_year", title: "发布年份", type: "input", value: "" },
-        { name: "ltx_catalog_revision", title: "目录版本", type: "constant", value: "2.4.2-ltx-javdb-20261212" },
+        { name: "ltx_catalog_revision", title: "目录版本", type: "constant", value: "2.4.3-ltx-javdb-20261217" },
         { name: "page", title: "页码", type: "page", value: "1" },
       ],
     },
@@ -4898,7 +4898,6 @@ async function v2Request(method, pathname, queryObj, bodyForm, token) {
     return payload;
   }
 }
-
 
 function sanitizeQuery(query) {
   if (!query) return {};
@@ -6676,34 +6675,70 @@ function formatMagnetSourceTip(source) {
   return "磁力: 见下方相似作品栏，点击即可转存光鸭云盘";
 }
 
+/** JavDB 官方磁力接口：强制登录，需携带账号 Token（Bearer）请求 */
+async function fetchApiMagnets(movieId, params) {
+  try {
+    var data = await apiGet(
+      "/v1/movies/" + movieId + "/magnets",
+      { page: 1, limit: 30 },
+      params,
+      { auth: true }
+    );
+    return (data && (data.magnets || data.items)) || [];
+  } catch (error) {
+    console.error("[javdb] JavDB 官方磁力接口失败:", (error && error.message) || error);
+    return [];
+  }
+}
+
 async function fetchDetailMagnets(movieId, params, code) {
   var startedAt = Date.now();
   var deadlineAt = startedAt + 40000;
   // 与 Netflav 一样直接等待 Widget.http 的超时/截止时间，不依赖全局计时器。
   // 18mag 与短评独立取数；短评只用于简介，不再作为磁力来源。
+  // JavDB 官方磁力接口（/v1/movies/:id/magnets）需要登录 Token，与 18mag 并行取数后按 hash 去重合并。
   var magnetPromise = Promise.resolve()
     .then(function () { return jdMagFind(code, deadlineAt); })
     ["catch"](function (error) {
       return { items: [], warning: safeText(error && error.message) || "18mag 磁力暂不可用，不影响影片详情" };
     });
+  var apiMagnetPromise = Promise.resolve()
+    .then(function () { return fetchApiMagnets(movieId, params); });
   var reviewPromise = Promise.resolve().then(function () {
     return fetchMovieReviews(movieId, params, { page: 1, limit: 15, maxPages: 2, deadlineAt: startedAt + 8000 });
   })["catch"](function () { return []; });
-  var settled = await Promise.all([magnetPromise, reviewPromise]);
+  var settled = await Promise.all([magnetPromise, apiMagnetPromise, reviewPromise]);
   var result = settled[0] || { items: [] };
-  var magnets = jdMagNormalizeItems(result.items, code);
+  var apiMagnetsRaw = settled[1] || [];
+  // 双源合并：官方接口（携带 Token）与 18mag，按 hash 去重，同 hash 保留两源信息
+  var magnetMap = {};
+  (apiMagnetsRaw || []).forEach(function (raw) {
+    var item = normalizeMagnetEntry(raw, code, "api");
+    if (!item) return;
+    magnetMap[item.hash] = magnetMap[item.hash] ? pickBetterMagnet(magnetMap[item.hash], item) : item;
+  });
+  var mag18 = jdMagNormalizeItems(result.items, code);
+  var mag18Count = 0;
+  (mag18 || []).forEach(function (item) {
+    if (!item || !item.hash) return;
+    mag18Count++;
+    magnetMap[item.hash] = magnetMap[item.hash] ? pickBetterMagnet(magnetMap[item.hash], item) : item;
+  });
+  var magnets = Object.keys(magnetMap).map(function (hash) { return magnetMap[hash]; });
   console.log(
     "[javdb/detail-magnets]",
     code || movieId,
-    "18mag=" + magnets.length,
+    "api=" + (apiMagnetsRaw || []).length,
+    "18mag=" + mag18Count,
+    "merged=" + magnets.length,
     "elapsed=" + (Date.now() - startedAt) + "ms"
   );
   return {
     magnets: magnets,
-    source: "18mag",
-    reviews: settled[1] || [],
+    source: apiMagnetsRaw.length && mag18Count ? "mixed" : apiMagnetsRaw.length ? "api" : "18mag",
+    reviews: settled[2] || [],
     warning: result.warning || "",
-    counts: { "18mag": magnets.length, merged: magnets.length },
+    counts: { api: apiMagnetsRaw.length, "18mag": mag18Count, merged: magnets.length },
   };
 }
 
@@ -6766,6 +6801,7 @@ function normalizeMagnetEntry(raw, code, source) {
   var text = name + " " + safeText(raw.description || "") + " " + safeText(raw.sizeText || "");
   var flags = parseMagnetFlags(text + " " + magnet);
   var sizeMb = Number(raw.size || 0);
+  if (raw.size_bytes && Number(raw.size_bytes) > 0) sizeMb = Number(raw.size_bytes) / 1048576;
   if (!Number.isFinite(sizeMb) || sizeMb <= 0) sizeMb = parseMagnetSizeFromUri(magnet);
   if (!sizeMb) sizeMb = parseMagnetSizeMb(text);
   var src = normalizeMagnetSourceKey(source || raw.source || "api");
@@ -17277,9 +17313,80 @@ function isLtxTitleMovie(movie) {
 }
 
 /**
- * LTX 专区：LTX 无码破解影片
- * 实现：优先搜索关键词 "LTX"（收藏最多排序），结果按番号前缀/年份过滤；
- * 搜索为空时回退「最新-无码」列表再过滤 LTX 标题。
+ * LTX 可播放分类的网页端地址（与站内筛选完全一致）：
+ * https://javdb.com/?vft=7&vst=3  —— vft=7 为「LTX 可播放」筛选，vst=3 为发布日期排序
+ */
+var LTX_WEB_CATEGORY_URL = "https://javdb.com/?vft=7&vst=3";
+
+/** 拉取 LTX 可播放分类网页并解析为 API movie 结构 */
+async function fetchLtxPlayableWebMovies(page) {
+  var url = LTX_WEB_CATEGORY_URL + (Number(page) > 1 ? "&page=" + Number(page) : "");
+  var response;
+  try {
+    response = await Widget.http.get(url, {
+      headers: {
+        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "accept-language": "zh-TW,zh;q=0.9,en;q=0.8",
+        Referer: "https://javdb.com/",
+      },
+      timeout: 15000,
+      allow_redirects: true,
+      validate_status: false,
+    });
+  } catch (error) {
+    throw new Error("LTX 分类页面请求失败（网络层被拒或超时）");
+  }
+  var status = Number(response && (response.status || response.statusCode || response.status_code)) || 0;
+  var html = response && (response.data !== undefined ? response.data : response.body);
+  if (typeof html !== "string" || !html.trim()) {
+    throw new Error(status ? "LTX 分类页面返回 HTTP " + status : "LTX 分类页面返回空内容");
+  }
+  if (status && status !== 200) {
+    throw new Error("LTX 分类页面返回 HTTP " + status + (status === 403 ? "（站点要求验证或拒绝访问）" : ""));
+  }
+  if (/cf-chl-|challenge-platform|<title[^>]*>\s*Just a moment/i.test(html.slice(0, 200000))) {
+    throw new Error("LTX 分类页面要求浏览器验证，当前未取得数据");
+  }
+  return parseLtxWebMovies(html);
+}
+
+/** 解析 javdb 首页筛选列表 HTML → API movie 结构数组 */
+function parseLtxWebMovies(html) {
+  if (typeof Widget === "undefined" || !Widget.html || typeof Widget.html.load !== "function") {
+    throw new Error("当前客户端缺少 HTML 解析能力，无法解析 LTX 分类页");
+  }
+  var $ = Widget.html.load(html);
+  var movies = [];
+  $(".movie-list .item").each(function () {
+    var el = $(this);
+    var link = String(el.find("a.cover").attr("href") || "");
+    var id = (link.match(/\/v\/([A-Za-z0-9]+)/) || [])[1] || "";
+    var number = safeText(el.find(".video-title strong").first().text() || el.find("h3.title strong").first().text());
+    var titleText = safeText(el.find(".video-title").text());
+    if (!titleText) {
+      titleText = safeText(el.find("h3.title").text());
+      if (number && titleText.indexOf(number) === 0) titleText = titleText.slice(number.length);
+    }
+    if (!id && !number) return;
+    var cover = String(el.find("img.cover").attr("src") || "");
+    movies.push({
+      id: id,
+      number: number,
+      title: titleText || number,
+      cover_url: cover,
+      release_date: safeText(el.find(".meta").first().text()),
+      score: safeText(el.find(".score span").first().text()),
+      ltx_playable: true,
+    });
+  });
+  return movies;
+}
+
+/**
+ * LTX 专区：LTX 无码破解影片（LTX 可播放分类）
+ * 实现：优先抓取站内「LTX 可播放」分类（?vft=7&vst=3，与网页端数据完全一致），
+ * 按番号前缀/发布年份过滤；网页端不可用时回退搜索关键词 "LTX"。
  */
 async function loadLtxCrack(params) {
   try {
@@ -17289,37 +17396,48 @@ async function loadLtxCrack(params) {
     var prefix = String((params && params.ltx_number_prefix) || "").trim().toLowerCase();
     var year = String((params && params.ltx_release_year) || "").trim();
 
+    // 主通道：站内 LTX 可播放分类（vft=7&vst=3）
     var movies = [];
+    var source = "web-category";
     try {
-      var search = await apiGet(
-        "/v2/search",
-        Object.assign(
-          { q: "LTX", type: "video", page: page, limit: RANKING_PAGE_LIMIT },
-          sort
-        ),
-        params,
-        { auth: true }
-      );
-      movies = (search && search.movies) || [];
-    } catch (eSearch) {
-      console.error("[javdb] LTX 搜索失败，回退最新-无码:", (eSearch && eSearch.message) || eSearch);
+      movies = await fetchLtxPlayableWebMovies(page);
+    } catch (eWeb) {
+      console.error("[javdb] LTX 分类页面读取失败，回退搜索:", (eWeb && eWeb.message) || eWeb);
     }
 
+    // 回退通道：搜索关键词 "LTX"（收藏最多排序）
     if (!movies.length) {
-      var latest = await apiGet(
-        "/v1/movies/latest",
-        { page: page, filter_by: "uncensored" },
-        params,
-        { auth: !!cachedJdbToken(params) }
-      );
-      movies = (latest && latest.movies) || [];
+      source = "search";
+      try {
+        var search = await apiGet(
+          "/v2/search",
+          Object.assign(
+            { q: "LTX", type: "video", page: page, limit: RANKING_PAGE_LIMIT },
+            sort
+          ),
+          params,
+          { auth: true }
+        );
+        movies = (search && search.movies) || [];
+      } catch (eSearch) {
+        console.error("[javdb] LTX 搜索失败，回退最新-无码:", (eSearch && eSearch.message) || eSearch);
+      }
+      if (!movies.length) {
+        var latest = await apiGet(
+          "/v1/movies/latest",
+          { page: page, filter_by: "uncensored" },
+          params,
+          { auth: !!cachedJdbToken(params) }
+        );
+        movies = (latest && latest.movies) || [];
+      }
+      var searchSucceeded = movies.length > 0;
+      // 服务端已按 q=LTX 匹配；客户端过滤仅作兜底，过滤后为空时保留原始结果
+      var ltxFiltered = movies.filter(isLtxTitleMovie);
+      if (searchSucceeded && !ltxFiltered.length) ltxFiltered = movies;
+      movies = ltxFiltered;
     }
 
-    var searchSucceeded = movies.length > 0;
-    // 服务端已按 q=LTX 匹配；客户端过滤仅作兜底，过滤后为空时保留原始结果
-    var ltxFiltered = movies.filter(isLtxTitleMovie);
-    if (searchSucceeded && !ltxFiltered.length) ltxFiltered = movies;
-    movies = ltxFiltered;
     if (prefix) {
       var prefixFiltered = movies.filter(function (m) {
         var num = String(m.number || m.video_number || "").toLowerCase();
@@ -17333,7 +17451,8 @@ async function loadLtxCrack(params) {
       });
       if (yearFiltered.length) movies = yearFiltered;
     }
-    if (!movies.length) throw new Error("LTX 专区未找到影片（服务端无匹配数据）");
+    if (!movies.length) throw new Error("LTX 专区未找到影片（LTX 可播放分类与搜索均无数据）");
+    console.log("[javdb] LTX 专区取数来源:", source, "条数:", movies.length);
     return enrichListMovies(movies, params);
   } catch (error) {
     console.error("[javdb] LTX 专区失败:", (error && error.message) || error);
