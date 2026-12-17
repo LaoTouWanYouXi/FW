@@ -1310,7 +1310,7 @@ function firstEnumValue(options) {
 WidgetMetadata = {
   id: "forward.javdb",
   title: "JavDB",
-  version: "5.2.3",
+  version: "5.2.4",
   requiredVersion: "0.1.0",
   description: "JavDB：榜单/厂牌/分类浏览；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级；网页登录验证码回填",
   author: "老头",
@@ -4666,6 +4666,16 @@ function goQueryEscape(s) {
   return out;
 }
 
+/* 签名与 URL 双侧一致性保护：
+ * 部分 Rex 引擎的 HTTP 层会对已编码的 URL 做二次处理（%3A 还原为 : 等），
+ * 导致实际请求 URL 与签名原文不一致 → Invalid Signature。
+ * 对含冒号等敏感字符的值，改用服务端同样接受的等价写法：
+ * 冒号在 query 中允许裸写（Go 服务端 url.ParseQuery 兼容），
+ * 因此签名与 URL 都直接使用裸冒号，两侧恒一致，引擎无需转义。 */
+function sigSafeValue(v) {
+  return String(v).replace(/%3A/gi, ":");
+}
+
 /* 公共参数 + 业务参数合并为规范化 query（排序后 & 连接；空值跳过） */
 function buildV2Query(extra) {
   var merged = {
@@ -4687,7 +4697,7 @@ function buildV2Query(extra) {
   }
   var parts = [];
   Object.keys(merged).sort().forEach(function (k) {
-    parts.push(goQueryEscape(k) + "=" + goQueryEscape(merged[k]));
+    parts.push(goQueryEscape(k) + "=" + sigSafeValue(goQueryEscape(merged[k])));
   });
   return parts.join("&");
 }
@@ -5622,7 +5632,7 @@ async function loginWithPassword(params) {
  */
 async function checkLoginStatus(params) {
   params = await ensureGlobalParams(params || {});
-  var VERSION_TAG = "模块版本 5.2.3";
+  var VERSION_TAG = "模块版本 5.2.4";
   var token = String(
     (await resolveGlobalParamAsync("apiToken", params, LOGIN_TOKEN_ALIASES)) || ""
   ).trim();
