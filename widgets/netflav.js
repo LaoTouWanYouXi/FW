@@ -1,7 +1,7 @@
 ﻿WidgetMetadata = {
   id: "forward.netflav",
   title: "Netflav",
-  version: "1.8.4",
+  version: "1.8.5",
   requiredVersion: "0.0.1",
   description: "Netflav 手机直连浏览：分类独立模块与分类选择器、搜索与增强详情；18mag 番号磁力与光鸭转存",
   author: "老头",
@@ -1271,6 +1271,9 @@ async function nfDetailPortrait(code) {
 }
 /* ========================= 站点直连 / 结构化数据 ========================= */
 var NF_MAG_SITE = "https://18mag.net";
+// 主域会重置部分客户端 TLS 指纹的连接（实测 ECONNRESET），镜像域名兜底轮询
+var NF_MAG_SITES = ["https://18mag.net", "https://cili.uk", "https://wuji.me"];
+var NF_MAG_ACTIVE = "";
 var NF_MAX_HTML_BYTES = 2000000;
 var NF_SITE_CACHE = {};
 var NF_SECTIONS = {
@@ -1328,13 +1331,23 @@ function nfCheckHtmlSize(html) {
   }
 }
 
+function nfMagOrigin(url) {
+  var match = String(url || "").match(/^https:\/\/[^\/]+/);
+  return match ? match[0] : NF_MAG_SITE;
+}
+
+function nfMagIsMagUrl(url) {
+  return /^https:\/\/(?:18mag\.net|cili\.uk|wuji\.me)\/(?:search|![A-Za-z0-9_-]{1,64})$/.test(String(url || ""));
+}
+
 async function nfGetHtml(url, query, deadline) {
   if (!/^https:\/\/netflav\.com\/(?:censored|uncensored|chinese-sub|trending|all|search|video)$/.test(url) &&
-      !/^https:\/\/18mag\.net\/(?:search|![A-Za-z0-9_-]{1,64})$/.test(url)) throw new Error("拒绝访问不支持的站点地址");
+      !nfMagIsMagUrl(url)) throw new Error("拒绝访问不支持的站点地址");
   var remaining = (deadline || Date.now() + 15000) - Date.now();
   if (remaining < 1000) throw new Error("取数超时，请稍后重试");
-  var label = url.indexOf(NF_MAG_SITE + "/") === 0 ? "18mag" : "Netflav";
-  var origin = label === "18mag" ? NF_MAG_SITE : NF_SITE;
+  var isMag = nfMagIsMagUrl(url);
+  var label = isMag ? "18mag" : "Netflav";
+  var origin = isMag ? nfMagOrigin(url) : NF_SITE;
   var response;
   try {
     response = await Widget.http.get(url, {
@@ -1345,7 +1358,7 @@ async function nfGetHtml(url, query, deadline) {
       validate_status: false
     });
   } catch (error) {
-    throw new Error(label + " 请求失败，请确认手机代理覆盖 Rex 的网络请求");
+    throw new Error(label + " 请求失败（" + origin.replace("https://", "") + " 网络层被拒或超时）");
   }
   var status = Number(response && (response.status || response.statusCode || response.status_code)) || 0;
   if (status && status !== 200) throw new Error(label + " 返回 HTTP " + status + (status === 403 ? "，站点要求验证或拒绝访问" : status === 500 ? "（站点接口当前故障，稍后重试）" : ""));
@@ -1483,8 +1496,25 @@ function nfContainsOtherCode(value, code) {
 
 function nfMagDetailUrl(href) {
   if (typeof href !== "string") return "";
-  var match = href.match(/^(?:https:\/\/18mag\.net)?(\/![A-Za-z0-9_-]{1,64})$/);
-  return match ? NF_MAG_SITE + match[1] : "";
+  var match = href.match(/^(?:https:\/\/(?:18mag\.net|cili\.uk|wuji\.me))?(\/![A-Za-z0-9_-]{1,64})$/);
+  return match ? (NF_MAG_ACTIVE || NF_MAG_SITE) + match[1] : "";
+}
+
+// 逐个域名尝试，成功后记住可用域名（粘性）
+async function nfMagFetch(path, query, deadline) {
+  var order = NF_MAG_ACTIVE ? [NF_MAG_ACTIVE].concat(NF_MAG_SITES.filter(function (s) { return s !== NF_MAG_ACTIVE; })) : NF_MAG_SITES.slice();
+  var lastError = null;
+  for (var i = 0; i < order.length; i++) {
+    if (deadline && Date.now() >= deadline - 1500) break;
+    try {
+      var html = await nfGetHtml(order[i] + path, query, deadline);
+      NF_MAG_ACTIVE = order[i];
+      return html;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError || new Error("18mag 全部域名均不可用");
 }
 
 function nfQueryValue(uri, name) {
@@ -1544,7 +1574,7 @@ async function nfFindMagnets(movie, deadline) {
   if (!code) return { items: [], warning: "无可确认的番号，未查询 18mag" };
   var cached = nfCacheRead("magnets:" + code);
   if (cached) return cached;
-  var $ = nfDocument(await nfGetHtml(NF_MAG_SITE + "/search", { q: code }, deadline));
+  var $ = nfDocument(await nfMagFetch("/search", { q: code }, deadline));
   var candidates = [];
   $("a[href]").each(function (_, node) {
     var element = $(node);

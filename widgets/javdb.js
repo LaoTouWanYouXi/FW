@@ -29,7 +29,7 @@
 
 /* ========================= Config ========================= */
 
-var API_BASE = "https://jdforrepam.com/api";
+var API_BASE = "https://apidd.spthgb.com/api";
 var API_SITE = "https://javdb.com";
 var JD_SIG_SALT = "lpw6vgqzsp";
 var JD_SIG_KEY =
@@ -1310,14 +1310,19 @@ function firstEnumValue(options) {
 WidgetMetadata = {
   id: "forward.javdb",
   title: "JavDB",
-  version: "4.9.9",
-  requiredVersion: "0.0.1",
-  description: "JavDB：榜单/厂牌/分类浏览；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级",
+  version: "5.2.5",
+  requiredVersion: "0.1.0",
+  description: "JavDB：榜单/厂牌/分类浏览；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级；网页登录验证码回填",
   author: "老头",
   site: API_SITE,
   // 站点 logo：JavDB 180x180 PNG（已验证 200 可用）
   iconUrl: API_SITE + "/apple-touch-icon.png",
   detailCacheDuration: 3600,
+  globalActions: [
+    { id: "webLogin", title: "网页登录（验证码回填）", functionName: "openWebLogin" },
+    { id: "checkLogin", title: "检查登录状态", functionName: "checkLoginStatus" },
+    { id: "reRegisterSignature", title: "重新登记签名", functionName: "reRegisterSignature" },
+  ],
   globalParams: [
     {
       name: "locale",
@@ -1342,6 +1347,20 @@ WidgetMetadata = {
       title: "密码",
       type: "input",
       description: "与账号一并填写后自动登录；也会写入本地凭证缓存",
+      value: "",
+    },
+    {
+      name: "captchaImageUrl",
+      title: "验证码图片地址（可选）",
+      type: "input",
+      description: "登录助手页默认按候选端点尝试加载验证码；端点变更时在此填入新地址覆盖",
+      value: "",
+    },
+    {
+      name: "loginHelperUrl",
+      title: "登录助手页地址",
+      type: "input",
+      description: "托管 javdb-web-login.html 后填入其 URL；「网页登录」按钮会打开该页并通过回调回填验证码/Token",
       value: "",
     },
     /*
@@ -3091,6 +3110,69 @@ WidgetMetadata = {
     VISUAL_MAKER_MODULE,
     VISUAL_CATEGORY_MODULE,
     {
+      id: "loadLtxCrack",
+      title: "LTX 专区",
+      description: "LTX 无码破解影片（按番号前缀/年份/排序筛选）",
+      functionName: "loadLtxCrack",
+      cacheDuration: 86400,
+      params: [
+        { name: "ltx_source", title: "数据源", type: "constant", value: "builtin" },
+        {
+          name: "sort_by",
+          title: "排序",
+          type: "enumeration",
+          value: "collected_desc",
+          enumOptions: [
+            { title: "最多收藏", value: "collected_desc" },
+            { title: "最高评分", value: "score_desc" },
+            { title: "最新发布", value: "release_desc" },
+          ],
+        },
+        { name: "ltx_number_prefix", title: "番号前缀", type: "input", value: "" },
+        { name: "ltx_release_year", title: "发布年份", type: "input", value: "" },
+        { name: "ltx_catalog_revision", title: "目录版本", type: "constant", value: "2.4.2-ltx-javdb-20261212" },
+        { name: "page", title: "页码", type: "page", value: "1" },
+      ],
+    },
+    {
+      id: "loadCuratedClassics",
+      title: "甄选片单",
+      description: "编辑精选片单（当红代表作/剧情杰作/情侣之选）",
+      functionName: "loadCuratedClassics",
+      cacheDuration: 86400,
+      params: [
+        {
+          name: "curated_column",
+          title: "片单",
+          type: "enumeration",
+          value: "curated-top20-superstars",
+          enumOptions: [
+            { title: "当红代表作 TOP20", value: "curated-top20-superstars" },
+            { title: "剧情杰作", value: "curated-story-masterpieces" },
+            { title: "情侣之选", value: "curated-couples-choice" },
+          ],
+        },
+        {
+          name: "sort_by",
+          title: "排序",
+          type: "enumeration",
+          value: "source",
+          enumOptions: [
+            { title: "片单原始顺序", value: "source" },
+            { title: "最高评分", value: "score" },
+            { title: "最近上架", value: "published" },
+          ],
+        },
+        { name: "curated_display_style", title: "图样式", type: "enumeration", value: "poster",
+          enumOptions: [
+            { title: "竖图（海报）", value: "poster" },
+            { title: "横图（宽屏）", value: "backdrop" },
+          ] },
+        { name: "curated_catalog_revision", title: "目录版本", type: "constant", value: "2.2.1-curated-20261103" },
+        { name: "page", title: "页码", type: "page", value: "1" },
+      ],
+    },
+    {
       id: "search",
       title: "搜索",
       description: "按番号、演员、标签等关键词搜索",
@@ -4447,6 +4529,377 @@ function buildJdSignature() {
   return ts + "." + JD_SIG_SALT + "." + md5Hex(ts + JD_SIG_KEY, true);
 }
 
+/* ===== X-JD v2 签名（2026-12-15 服务端全端点切换，参考 javdb-cli issue #132 / PR #134）===== */
+var JD_V2_APP_KEY_ID = "zgderkluz0";
+var JD_V2_APP_KEY = "e1184d85e8e82e466ecc6d6932462eeae0ef6856f15288222234d107b1f812b6";
+var JD_V2_UA = "Dart/3.14 (dart:io)";
+var JD_V2_DEVICE_ID_KEY = "javdb.device.id";
+var JD_V2_DEVICE_SECRET_KEY = "javdb.device.secret";
+var JD_V2_DEVICE_UUID_KEY = "javdb.device.uuid";
+var _v2DeviceRegistering = null;
+
+/* 纯 JS SHA-256（输入 UTF-8 字符串，输出小写 hex；latin1=true 时按 latin1 字节处理二进制串） */
+function sha256Hex(str, latin1) {
+  function utf8Bytes(s) {
+    if (latin1) {
+      var lb = [];
+      for (var li = 0; li < s.length; li++) lb.push(s.charCodeAt(li) & 0xff);
+      return lb;
+    }
+    var out = [];
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+      else if (c < 0xd800 || c >= 0xe000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else {
+        c = 0x10000 + ((c - 0xd800) << 10) + (s.charCodeAt(++i) - 0xdc00);
+        out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      }
+    }
+    return out;
+  }
+  function rotr(x, n) { return (x >>> n) | (x << (32 - n)); }
+  var K = [
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+  ];
+  var H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+  var bytes = utf8Bytes(str);
+  var bitLen = bytes.length * 8;
+  bytes.push(0x80);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  for (var i = 7; i >= 0; i--) bytes.push((bitLen / Math.pow(2, i * 8)) & 0xff);
+  for (var block = 0; block < bytes.length; block += 64) {
+    var w = [];
+    for (var t = 0; t < 16; t++) {
+      w[t] = (bytes[block + t*4] << 24) | (bytes[block + t*4 + 1] << 16) | (bytes[block + t*4 + 2] << 8) | bytes[block + t*4 + 3];
+    }
+    for (var t2 = 16; t2 < 64; t2++) {
+      var s0 = rotr(w[t2-15],7) ^ rotr(w[t2-15],18) ^ (w[t2-15] >>> 3);
+      var s1 = rotr(w[t2-2],17) ^ rotr(w[t2-2],19) ^ (w[t2-2] >>> 10);
+      w[t2] = (w[t2-16] + s0 + w[t2-7] + s1) | 0;
+    }
+    var a=H[0],b=H[1],c=H[2],d=H[3],e=H[4],f=H[5],g=H[6],h=H[7];
+    for (var t3 = 0; t3 < 64; t3++) {
+      var S1 = rotr(e,6) ^ rotr(e,11) ^ rotr(e,25);
+      var ch = (e & f) ^ (~e & g);
+      var temp1 = (h + S1 + ch + K[t3] + w[t3]) | 0;
+      var S0 = rotr(a,2) ^ rotr(a,13) ^ rotr(a,22);
+      var maj = (a & b) ^ (a & c) ^ (b & c);
+      var temp2 = (S0 + maj) | 0;
+      h=g; g=f; f=e; e=(d + temp1) | 0; d=c; c=b; b=a; a=(temp1 + temp2) | 0;
+    }
+    H[0]=(H[0]+a)|0; H[1]=(H[1]+b)|0; H[2]=(H[2]+c)|0; H[3]=(H[3]+d)|0;
+    H[4]=(H[4]+e)|0; H[5]=(H[5]+f)|0; H[6]=(H[6]+g)|0; H[7]=(H[7]+h)|0;
+  }
+  var out = "";
+  for (var j = 0; j < 8; j++) out += ("00000000" + ((H[j] >>> 0).toString(16))).slice(-8);
+  return out;
+}
+
+/* HMAC-SHA256（key/消息均按 UTF-8 字符串处理，输出小写 hex） */
+function hmacSha256Hex(key, message) {
+  var blockLen = 64;
+  function utf8Bytes(s) {
+    var out = [];
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+      else if (c < 0xd800 || c >= 0xe000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else {
+        c = 0x10000 + ((c - 0xd800) << 10) + (s.charCodeAt(++i) - 0xdc00);
+        out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      }
+    }
+    return out;
+  }
+  function xorPad(kb, val) {
+    var p = kb.slice();
+    while (p.length < blockLen) p.push(0);
+    for (var i = 0; i < blockLen; i++) p[i] ^= val;
+    var s = "";
+    for (var j = 0; j < p.length; j++) s += String.fromCharCode(p[j]);
+    return s;
+  }
+  var kb = utf8Bytes(key);
+  if (kb.length > blockLen) {
+    var kh = sha256Hex(key);
+    kb = [];
+    for (var q = 0; q < 32; q++) kb.push(parseInt(kh.substr(q * 2, 2), 16));
+  }
+  var inner = xorPad(kb, 0x36);
+  var outer = xorPad(kb, 0x5c);
+  var innerHex = sha256Hex(inner + message, true);
+  return sha256Hex(outer + (function () {
+    var s = "";
+    for (var i = 0; i < 32; i++) s += String.fromCharCode(parseInt(innerHex.substr(i * 2, 2), 16));
+    return s;
+  })(), true);
+}
+
+/* 与 Go url.Values.Encode 一致的 query 转义（空格→+，!'()* 全部转义，键排序） */
+/* 安全延时：Rex 引擎无 setTimeout，直接放行不阻塞（仅用于重试退避） */
+function rexDelay(ms) {
+  return new Promise(function (resolve) {
+    try {
+      if (typeof setTimeout === "function") {
+        setTimeout(resolve, ms);
+        return;
+      }
+    } catch (e) {}
+    resolve();
+  });
+}
+
+function goQueryEscape(s) {
+  var out = encodeURIComponent(String(s));
+  out = out.replace(/%20/g, "+").replace(/!/g, "%21").replace(/'/g, "%27")
+           .replace(/\(/g, "%28").replace(/\)/g, "%29").replace(/\*/g, "%2A");
+  return out;
+}
+
+/* 签名与 URL 双侧一致性保护：
+ * 部分 Rex 引擎的 HTTP 层会对已编码的 URL 做二次处理（%3A 还原为 : 等），
+ * 导致实际请求 URL 与签名原文不一致 → Invalid Signature。
+ * 对含冒号等敏感字符的值，改用服务端同样接受的等价写法：
+ * 冒号在 query 中允许裸写（Go 服务端 url.ParseQuery 兼容），
+ * 因此签名与 URL 都直接使用裸冒号，两侧恒一致，引擎无需转义。 */
+function sigSafeValue(v) {
+  return String(v).replace(/%3A/gi, ":");
+}
+
+/* 公共参数 + 业务参数合并为规范化 query（排序后 & 连接；空值跳过） */
+function buildV2Query(extra) {
+  var merged = {
+    app_channel: "official",
+    app_version: "1.9.44",
+    app_version_number: "10944",
+    platform: "android",
+    system_version: "13",
+    device_model: "Pixel 6",
+    device_name: "Pixel",
+    device_uuid: cachedV2DeviceUUID(),
+  };
+  if (extra) {
+    Object.keys(extra).forEach(function (k) {
+      var v = extra[k];
+      if (v === undefined || v === null || v === "") return;
+      merged[k] = String(v);
+    });
+  }
+  var parts = [];
+  Object.keys(merged).sort().forEach(function (k) {
+    parts.push(goQueryEscape(k) + "=" + sigSafeValue(goQueryEscape(merged[k])));
+  });
+  return parts.join("&");
+}
+
+function cachedV2DeviceUUID() {
+  var u = String(readStore(JD_V2_DEVICE_UUID_KEY) || "").trim();
+  if (!u) {
+    u = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (ch) {
+      var r = (Math.random() * 16) | 0;
+      return (ch === "x" ? r : (r & 0x3) | 0x8).toString(16);
+    });
+    writeStore(JD_V2_DEVICE_UUID_KEY, u);
+  }
+  return u;
+}
+
+/* v2 四头构造（含 UA；token 可选） */
+function buildV2Headers(deviceId, deviceSecret, method, path, query, bodyStr, token, acceptLang) {
+  /* 时钟偏移自校准：手机本地时间若偏差超过服务端容差，所有签名都会失效。
+   * 从服务端响应 Date 头学习偏差（>5s 才采纳），签名时间戳自动校正 */
+  var ts = Math.floor((Date.now() + getClockOffsetMs()) / 1000).toString();
+  var nonce = (function () {
+    var s = "";
+    for (var i = 0; i < 32; i++) s += "0123456789abcdef".charAt((Math.random() * 16) | 0);
+    return s;
+  })();
+  var bodyHash = sha256Hex(bodyStr || "");
+  var message = ["JD2", method, path, query, bodyHash, ts, nonce, deviceId].join("\n");
+  var sign = hmacSha256Hex(deviceSecret, message);
+  var headers = {
+    "x-jd-ts": ts,
+    "x-jd-nonce": nonce,
+    "x-jd-sign": sign,
+    "user-agent": JD_V2_UA,
+    "accept-language": acceptLang || "en",
+    accept: "application/json",
+  };
+  if (deviceId !== JD_V2_APP_KEY_ID) headers["x-jd-device"] = deviceId;
+  else headers["x-jd-key"] = JD_V2_APP_KEY_ID;
+  if (token) {
+    if (/^bearer\s+/i.test(token)) headers.Authorization = token;
+    else headers.Authorization = "Bearer " + token;
+  }
+  return headers;
+}
+
+/* 时钟偏移缓存（毫秒，server - local），存 Widget.storage 跨运行生效 */
+var CLOCK_OFFSET_KEY = "javdb.clockOffsetMs";
+var _clockOffsetMs = null;
+function getClockOffsetMs() {
+  if (_clockOffsetMs !== null) return _clockOffsetMs;
+  var raw = Number(readStore(CLOCK_OFFSET_KEY));
+  _clockOffsetMs = isNaN(raw) ? 0 : raw;
+  return _clockOffsetMs;
+}
+function learnClockOffset(serverDateHeader) {
+  try {
+    var ms = Date.parse(String(serverDateHeader || ""));
+    if (isNaN(ms)) return;
+    var offset = ms - Date.now();
+    if (Math.abs(offset) < 5000) {
+      _clockOffsetMs = 0;
+      if (readStore(CLOCK_OFFSET_KEY) !== "0") writeStore(CLOCK_OFFSET_KEY, "0");
+      return;
+    }
+    _clockOffsetMs = offset;
+    writeStore(CLOCK_OFFSET_KEY, String(Math.round(offset)));
+    console.log("[javdb] 检测到本地时钟偏差 " + Math.round(offset / 1000) + "s，签名时间戳已自动校正");
+  } catch (e) {}
+}
+
+/* 设备登记（POST /api/v2/devices，AppKey 签名），失败自动重试 1 次 */
+async function ensureV2Device() {
+  var id = String(readStore(JD_V2_DEVICE_ID_KEY) || "").trim();
+  var secret = String(readStore(JD_V2_DEVICE_SECRET_KEY) || "").trim();
+  if (id && secret) return { device_id: id, device_secret: secret };
+  if (_v2DeviceRegistering) return _v2DeviceRegistering;
+  _v2DeviceRegistering = (async function () {
+    var path = "/api/v2/devices";
+    var url = API_BASE.replace(/\/api$/, "") + path;
+    var lastErr = null;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        var headers = buildV2Headers(JD_V2_APP_KEY_ID, JD_V2_APP_KEY, "POST", path, "", "", "", "en");
+        var resp = await widgetHttp("POST", url, { headers: headers, timeout: 20000, body: "" });
+        // 设备登记响应同样学习服务端时钟
+        learnClockOffset(getHeaderCI(resp, "date") || getHeaderCI(resp, "Date"));
+        var payload = parseApiPayload(resp);
+        var creds = payload && payload.data ? payload.data : payload;
+        if (payload && payload.success === 1 && creds && creds.device_id && creds.device_secret) {
+          writeStore(JD_V2_DEVICE_ID_KEY, creds.device_id);
+          writeStore(JD_V2_DEVICE_SECRET_KEY, creds.device_secret);
+          return creds;
+        }
+        lastErr = new Error("设备登记响应异常: " + JSON.stringify(payload || {}).slice(0, 200));
+      } catch (e) {
+        lastErr = e;
+      }
+      await rexDelay(600);
+    }
+    throw lastErr || new Error("设备登记失败");
+  })();
+  try {
+    return await _v2DeviceRegistering;
+  } finally {
+    _v2DeviceRegistering = null;
+  }
+}
+
+function clearV2Device() {
+  writeStore(JD_V2_DEVICE_ID_KEY, "");
+  writeStore(JD_V2_DEVICE_SECRET_KEY, "");
+}
+
+/**
+ * 自定义按钮：重新登记签名
+ * 立即清除本地设备凭据缓存并重新登记，成功/失败均弹窗提示。
+ */
+async function reRegisterSignature(params) {
+  var before = String(readStore(JD_V2_DEVICE_ID_KEY) || "").trim();
+  clearV2Device();
+  try {
+    var device = await ensureV2Device();
+    try {
+      await Widget.alert({
+        title: "重新登记成功",
+        message:
+          "签名凭据已刷新。\n\n旧设备 ID: " + (before ? before.slice(0, 24) + "…" : "(空)") +
+          "\n新设备 ID: " + String(device.device_id || "").slice(0, 24) + "…\n\n现在可以重新加载各模块了。",
+        confirmText: "好的",
+      });
+    } catch (e) {}
+    return { message: "重新登记签名成功", refresh: true };
+  } catch (err) {
+    var msg = String((err && err.message) || err || "未知错误");
+    try {
+      await Widget.alert({
+        title: "重新登记失败",
+        message: msg + "\n\n若是限流（ReachedLimit）请等几分钟后再次点击；登录状态不受影响。",
+        confirmText: "知道了",
+      });
+    } catch (e) {}
+    return { message: "重新登记签名失败: " + msg };
+  }
+}
+
+/* 带设备签名的 GET/POST（DeviceExpired 时自动重登设备重试一次） */
+async function v2Request(method, pathname, queryObj, bodyForm, token) {
+  var extraQuery = queryObj || {};
+  var attempt = 0;
+  var anonSigRetried = false;
+  while (true) {
+    var query = buildV2Query(extraQuery);
+    var bodyStr = "";
+    if (method === "POST") {
+      // POST：公共参数 + 业务参数全部进 form body，签名用同一份编码
+      bodyStr = buildV2Query(Object.assign({}, extraQuery, bodyForm || {}));
+      query = "";
+    }
+    var device = await ensureV2Device();
+    var path = pathname.indexOf("/api/") === 0 ? pathname : "/api" + pathname;
+    var url = API_BASE.replace(/\/api$/, "") + path + (query ? "?" + query : "");
+    var headers = buildV2Headers(device.device_id, device.device_secret, method, path, query, bodyStr, token, "en");
+    if (method === "POST") headers["content-type"] = "application/x-www-form-urlencoded";
+    var resp = await widgetHttp(method, url, {
+      headers: headers,
+      allow_redirects: true,
+      timeout: 30000,
+      body: method === "POST" ? bodyStr : undefined,
+    });
+    // 每次响应学习服务端时钟（Date 头），偏差>5s 时自动校正签名时间戳
+    learnClockOffset(getHeaderCI(resp, "date") || getHeaderCI(resp, "Date"));
+    var payload = parseApiPayload(resp);
+    if (payload && payload.success === 1) return payload;
+    var action = String((payload && payload.action) || "");
+    var failMsg = String((payload && payload.message) || "");
+    // 签名无效分两类处理：
+    // ① 带 Token 的请求（top250/搜索/详情/磁力）：真·签名问题，清缓存由用户点「重新登记签名」手动恢复
+    // ② 匿名请求（厂牌/女优榜单等 tags 系）：实测匿名通道本身稳定，此报错为偶发的服务端限频伪装——
+    //    不换设备（避免重置限流计数陷入死循环），仅同凭据重签一次（换时间戳/nonce）；仍失败则提示稍后再试
+    if (/invalid\s*signature|签名无效|签名错误/i.test(action + " " + failMsg)) {
+      if (token) {
+        clearV2Device();
+        throw new Error("签名无效，已清除本地签名缓存。请到设置页点「重新登记签名」按钮后重试");
+      }
+      if (!anonSigRetried) {
+        anonSigRetried = true;
+        continue;
+      }
+      // 匿名重签仍失败：把原始 payload 交回上层（apiGet 会在有 Token 时走账号通道重试）
+      return payload;
+    }
+    if (attempt === 0 && action === "DeviceExpired") {
+      clearV2Device();
+      attempt++;
+      continue;
+    }
+    return payload;
+  }
+}
+
+
 function sanitizeQuery(query) {
   if (!query) return {};
   var out = {};
@@ -4524,32 +4977,30 @@ async function widgetHttp(method, url, options) {
   var headerFactory = options.headerFactory;
   try {
     // ForwardWidgets: get(url, options) / post(url, body, options)
-    var httpOpts = {
-      headers: headerFactory(),
-      allow_redirects: true,
-      timeout: options.timeout || 30000,
-    };
+    // 注意：Rex get/post 快捷方法会忽略 timeout（仅 request 支持），故超时统一走 request
+    var baseHeaders = options.headers || (headerFactory ? headerFactory() : {});
+    var timeout = options.timeout || 30000;
     var resp;
-    if (method === "POST") {
-      var postBody = options.body !== undefined ? options.body : {};
-      if (typeof Widget.http.post === "function") {
-        resp = await Widget.http.post(url, postBody, httpOpts);
-      } else if (typeof Widget.http.request === "function") {
-        resp = await Widget.http.request(
-          url,
-          Object.assign({ method: "POST", body: postBody }, httpOpts)
-        );
-      } else {
-        resp = await Widget.http.get(
-          url,
-          Object.assign({}, httpOpts, {
-            method: "POST",
-            body: typeof postBody === "string" ? postBody : JSON.stringify(postBody),
-          })
-        );
+    if (typeof Widget.http.request === "function") {
+      // 统一走 Widget.http.request（唯一支持 timeout/自定义头的完整接口）
+      var reqOpts = {
+        url: url,
+        method: method,
+        headers: baseHeaders,
+        timeout: Math.min(40, Math.max(3, Math.round(timeout / 1000))),
+        allow_redirects: options.allow_redirects !== false,
+      };
+      if (method === "POST") {
+        reqOpts.body = options.body !== undefined ? options.body : "";
       }
+      resp = await Widget.http.request(reqOpts);
+    } else if (method === "POST") {
+      resp = await Widget.http.post(url, options.body !== undefined ? options.body : {}, {
+        headers: baseHeaders,
+        allow_redirects: true,
+      });
     } else {
-      resp = await Widget.http.get(url, httpOpts);
+      resp = await Widget.http.get(url, { headers: baseHeaders, allow_redirects: true });
     }
     var status = resp && (resp.status || resp.statusCode);
     if (status && Number(status) >= 400) {
@@ -4558,26 +5009,18 @@ async function widgetHttp(method, url, options) {
         var errBody = typeof resp.data === "string" ? JSON.parse(resp.data) : resp.data;
         action = (errBody && (errBody.action || errBody.message)) || "";
       } catch (e) {}
-      // 仅签名相关错误刷新 jdsignature 重试，避免业务 400（未激活/密码错误等）空转
-      if (retry < 2 && /signature|expired|签名|jdsignature|ParameterInvalid/i.test(String(action))) {
-        return widgetHttp(method, url, Object.assign({}, options, { retry: retry + 1 }));
-      }
       throw new Error("HTTP " + status + (action ? " (" + action + ")" : "") + ": " + url);
     }
     return resp;
   } catch (error) {
     var msg = String((error && error.message) || error || "");
-    if (retry < 2 && /unacceptable|signature|expired|签名|jdsignature|ParameterInvalid/i.test(msg)) {
-      return widgetHttp(method, url, Object.assign({}, options, { retry: retry + 1 }));
-    }
-    // 网络类失败（超时/连接/5xx/限流）退避后重试 1 次；签名类仍按原上限
+    // 网络类失败（超时/连接/5xx/限流）退避后重试 1 次；签名类错误不在此层重试
+    // （v2Request 会用全新 ts/nonce 重新签名，避免同头重放被判签名无效）
     if (
       retry < 1 &&
       /timeout|timed?\s*out|超时|ECONN|network|网络|HTTP 5\d\d|HTTP 429/i.test(msg)
     ) {
-      await new Promise(function (resolve) {
-        setTimeout(resolve, 800);
-      });
+      await rexDelay(800);
       return widgetHttp(method, url, Object.assign({}, options, { retry: retry + 1 }));
     }
     throw error;
@@ -4616,6 +5059,28 @@ async function refreshJavdbTokenForRetry(params) {
 // 仅调用方显式传 { auth: true } 的接口（搜索/详情/磁力/TOP250）携带账号。
 var ANON_AUTH_WALL_ROUTES = {};
 
+/* 接口鉴权分级表（依据 2026-12-17 实测：匿名通道 8 路并发+串行压测全部成功）：
+ * 【强制登录】匿名请求必失败（服务端把「需登录」伪装成 Invalid Signature）：
+ *   /v2/search、/v1/movies/top、/v4/movies/:id、/v1/movies/:id/magnets|reviews、/v1/rankings*
+ * 【匿名优先】/v1/movies/tags（厂牌/女优榜单/新人榜）、/v1/movies/latest（最新）——
+ *   实测匿名稳定，保持匿名请求；偶发 Invalid Signature 属服务端限频伪装，
+ *   由「同凭据重签一次」+ 本地缓存消化，不换设备、不强制登录 */
+var AUTH_REQUIRED_ROUTE_PATTERNS = [
+  /^\/v2\/search$/,
+  /^\/v1\/movies\/top$/,
+  /^\/v4\/movies\/[^/]+$/,
+  /^\/v1\/movies\/[^/]+\/(magnets|reviews)$/,
+  /^\/v1\/rankings($|\/)/,
+];
+
+function routeNeedsAuthToken(pathname) {
+  var p = String(pathname || "").split("?")[0];
+  for (var i = 0; i < AUTH_REQUIRED_ROUTE_PATTERNS.length; i++) {
+    if (AUTH_REQUIRED_ROUTE_PATTERNS[i].test(p)) return true;
+  }
+  return false;
+}
+
 function anonApiRouteKey(pathname) {
   var p = String(pathname || "").split("?")[0];
   if (/^\/v1\/movies\/[^/]+\/(reviews|magnets)$/.test(p)) {
@@ -4634,39 +5099,83 @@ function cachedJdbToken(params) {
   ).trim();
 }
 
+/* 匿名 GET 响应本地缓存：降低实际请求数（源头降频）。
+ * TTL 内重复加载同一列表直接回缓存，不发网络请求。 */
+var ANON_CACHE_TTL_MS = 10 * 60 * 1000; // 10 分钟
+function anonCacheKey(pathname, queryObj) {
+  var sorted = Object.keys(queryObj || {})
+    .sort()
+    .map(function (k) { return k + "=" + String(queryObj[k]); })
+    .join("&");
+  return "javdb.cache.anon." + pathname + "?" + sorted;
+}
+async function readAnonCache(key) {
+  try {
+    var raw = await readStoreAsync(key);
+    if (!raw) return null;
+    var box = JSON.parse(raw);
+    if (!box || !box.t || !box.payload) return null;
+    if (Date.now() - box.t > ANON_CACHE_TTL_MS) return null;
+    return box.payload;
+  } catch (e) { return null; }
+}
+async function writeAnonCache(key, payload) {
+  try {
+    await writeStoreAsync(key, JSON.stringify({ t: Date.now(), payload: payload }));
+  } catch (e) {}
+}
+
 async function apiGet(pathname, query, params, opts) {
   opts = opts && typeof opts === "object" ? opts : {};
-  var needAuth = !!opts.auth;
   var jwtRetryDone = !!opts.jwtRetryDone;
   var routeKey = anonApiRouteKey(pathname);
-  // 该公开接口此前撞过登录墙：本次运行内直接复用已存令牌，省掉一次注定失败的匿名请求；
-  // jwtRetryDone 置真以免回退失败又触发重登（浏览行为不登录化）
-  if (!needAuth && ANON_AUTH_WALL_ROUTES[routeKey] && cachedJdbToken(params)) {
+  var hasToken = !!cachedJdbToken(params);
+  // 强制登录接口 + 无 Token：不空打注定失败的匿名请求（服务端会伪装成 Invalid Signature），直接给明确提示
+  if (routeNeedsAuthToken(pathname) && !hasToken && opts.auth !== true) {
+    throw new Error("该接口需要登录后使用（" + pathname + "），请先完成网页登录");
+  }
+  // 鉴权分级：强制登录接口走账号通道；其余接口保持匿名请求（实测匿名稳定）。
+  // 仅调用方显式 { auth: true } 时才带 Token
+  var needAuth = opts.auth === true || (routeNeedsAuthToken(pathname) && hasToken);
+  if (!needAuth && ANON_AUTH_WALL_ROUTES[routeKey] && hasToken) {
     needAuth = true;
     jwtRetryDone = true;
   }
-  var url = buildQueryUrl(API_BASE + pathname, sanitizeQuery(query));
-  var resp = await widgetHttp("GET", url, {
-    headerFactory: function () {
-      return apiHeaders(params, null, needAuth);
-    },
-  });
+  var token = needAuth ? cachedJdbToken(params) : "";
+  // 匿名 GET：先查本地缓存，命中直接返回（不占请求配额）
+  var cacheKey = "";
+  if (!needAuth) {
+    cacheKey = anonCacheKey(pathname, sanitizeQuery(query));
+    var cached = await readAnonCache(cacheKey);
+    if (cached && cached.success === 1) return cached.data;
+    if (cached) return cached; // 兼容旧缓存格式
+  }
   var data;
   try {
-    data = parseApiPayload(resp);
-  } catch (eParse) {
-    throw new Error("API 响应解析失败: " + pathname);
+    data = await v2Request("GET", pathname, sanitizeQuery(query), null, token);
+  } catch (eNet) {
+    throw eNet;
+  }
+  // 缓存统一存「解包后的 data.data」，命中后可直接 return（与正常路径返回形态一致）
+  if (data && data.success === 1) {
+    if (cacheKey) await writeAnonCache(cacheKey, data.data);
   }
   if (!data || data.success !== 1) {
     var failMsg = (data && data.message) || "API 请求失败: " + pathname;
     var action = String((data && data.action) || "");
     var authWall = /JWTVerificationError|請登錄|请登录|請登录|未登錄|未登录/i.test(action + " " + failMsg);
-    // 匿名公开接口撞到登录墙：仅复用已有令牌重试一次，绝不触发新登录
-    if (!needAuth && !jwtRetryDone && authWall && cachedJdbToken(params)) {
+    // 关键机制：登录后服务端把 device_uuid 绑定账号，已绑定设备的匿名请求会被
+    // Invalid Signature 伪装拒绝。匿名请求撞到签名伪装/登录墙时，有 Token 就带 Token 重试一次
+    var sigMask = /invalid\s*signature|签名无效|签名错误/i.test(action + " " + failMsg);
+    if (!needAuth && !jwtRetryDone && hasToken && (authWall || sigMask)) {
       ANON_AUTH_WALL_ROUTES[routeKey] = true;
       params = params || {};
       if (!params.apiToken) params.apiToken = cachedJdbToken(params);
       return apiGet(pathname, query, params, { auth: true, jwtRetryDone: true });
+    }
+    // 无 Token 可用的匿名请求：给准确提示（可能是限频或设备已绑定账号需登录）
+    if (!needAuth && !jwtRetryDone && sigMask && !hasToken) {
+      throw new Error("匿名请求被服务端拒绝（设备可能已绑定登录账号），请登录后使用或稍后再试");
     }
     // 服务端判定 token 失效（详情/磁力/搜索要登录，本地 7 天 TTL 未必感知）：
     // 强制重登换新 token 后重试一次，避免详情持续空白
@@ -4682,14 +5191,17 @@ async function apiGet(pathname, query, params, opts) {
 }
 
 async function apiPost(pathname, body, params) {
-  var url = API_BASE + pathname;
-  var resp = await widgetHttp("POST", url, {
-    headerFactory: function () {
-      return apiHeaders(params, { "content-type": "application/json" });
-    },
-    body: body || {},
+  // v2 协议：POST 为 form-urlencoded（公共+业务参数全在 body 内），旧 JSON 提交已被拒绝
+  var form = {};
+  var src = body || {};
+  Object.keys(src).forEach(function (k) {
+    var v = src[k];
+    if (v === undefined || v === null) return;
+    form[k] = typeof v === "object" ? JSON.stringify(v) : String(v);
   });
-  return { payload: parseApiPayload(resp), resp: resp };
+  var token = cachedJdbToken(params);
+  var payload = await v2Request("POST", pathname, null, form, token);
+  return { payload: payload, resp: null };
 }
 
 /* ===== module: 07-login.js ===== */
@@ -4721,6 +5233,8 @@ var CRED_USER_KEY_ALT = "javdb_cred_user";
 var CRED_PASS_KEY = "javdb.global.credPass";
 var CRED_PASS_KEY_ALT = "javdb_cred_pass";
 var DEVICE_UUID_KEY = "javdb.global.deviceUuid";
+/** 网页登录回填的验证码（rex 0.1.0 module-callback 写入） */
+var LOGIN_CODE_STORE_KEY = "javdb.global.loginCode";
 var TOKEN_REFRESH_BUFFER_SECONDS = 5 * 60;
 var LOGIN_FAILURE_COOLDOWN_MS = 30 * 1000;
 var TOKEN_TTL_SECONDS = 7 * 24 * 3600;
@@ -4954,12 +5468,21 @@ async function postLoginOnce(body) {
   throw new Error(payload.message || "登录失败，请检查账号密码");
 }
 
-async function doLogin(username, password) {
+async function doLogin(username, password, verifyCode) {
   var body = Object.assign({}, LOGIN_DEVICE, {
     device_uuid: ensureDeviceUuid(),
     username: username,
     password: password,
   });
+  // 网页登录回填的验证码：同时携带常见字段名，由服务端择一校验
+  var code = String(verifyCode || "").trim();
+  if (code) {
+    body.captcha = code;
+    body.captcha_code = code;
+    body.otp_code = code;
+    body.verification_code = code;
+    body.code = code;
+  }
 
   var lastErr = null;
   for (var attempt = 0; attempt <= JAVDB_LOGIN_RETRIES; attempt++) {
@@ -4971,9 +5494,7 @@ async function doLogin(username, password) {
       // 仅网络/服务端类失败重试；账密错误等业务失败直接抛出
       var retriable = /timeout|timed?\s*out|超时|ECONN|network|网络|无响应|无法解析|50\d|429/i.test(msg);
       if (!retriable || attempt >= JAVDB_LOGIN_RETRIES) break;
-      await new Promise(function (resolve) {
-        setTimeout(resolve, 1200);
-      });
+      await rexDelay(1200);
     }
   }
   throw lastErr;
@@ -5023,8 +5544,21 @@ async function loginWithLock(credentials, forceRefresh) {
     var fresh = await readFreshTokenForCredential(credentials.fingerprint);
     if (fresh) return fresh;
     if (forceRefresh) await clearStoredToken();
+    // 2026-12-09 起登录强制图形验证码（captcha_key + multipart），
+    // 账密直登已被服务端封死（返回 UpgradeRequired）——直接引导走网页登录，
+    // 不再浪费一次注定失败的请求
+    var verifyCode = String(await readStoreAsync(LOGIN_CODE_STORE_KEY) || "").trim();
+    if (!verifyCode) {
+      var guideMsg =
+        "登录需图形验证码：请到设置页点「网页登录（验证码回填）」按钮完成登录（2026-12 起服务端已封禁账密直登）";
+      _lastLoginFailureAt = Date.now();
+      _lastLoginFailureCredential = credentials.fingerprint;
+      _lastLoginFailureMessage = guideMsg;
+      throw new Error(guideMsg);
+    }
     try {
-      var token = await doLogin(credentials.username, credentials.password);
+      // 网页登录回填的验证码（javdb.global.loginCode）随账密一并提交
+      var token = await doLogin(credentials.username, credentials.password, verifyCode);
       await persistLoginToken(token, credentials.fingerprint);
       _lastLoginFailureAt = 0;
       _lastLoginFailureCredential = "";
@@ -5064,19 +5598,16 @@ async function getLoginTokenForCredentials(credentials, forceRefresh, preferredT
   var expires = await readFirstStoreAsync([TOKEN_EXPIRES_KEY, TOKEN_EXPIRES_KEY_ALT]);
   var credKey = await readFirstStoreAsync([TOKEN_CREDENTIAL_KEY, TOKEN_CREDENTIAL_KEY_ALT]);
 
-  if (!forceRefresh && token && expires && !credentials.changed) {
-    var nowSec = Math.floor(Date.now() / 1000);
-    var matched = credKey === credentials.fingerprint;
+  if (!forceRefresh && token) {
+    // 缓存 Token 存在即信任，凭证指纹差异/本地 TTL 过期不再触发重登；
+    // Token 真失效时由 apiGet 的 JWT 自愈兜底（现在自愈会引导走网页登录）
     if (!credKey) {
       await writeStoreAsync(TOKEN_CREDENTIAL_KEY, credentials.fingerprint);
       await writeStoreAsync(TOKEN_CREDENTIAL_KEY_ALT, credentials.fingerprint);
-      matched = true;
     }
-    if (matched && nowSec + TOKEN_REFRESH_BUFFER_SECONDS < Number(expires)) {
-      writeStore(TOKEN_STORE_KEY, token);
-      writeStore(TOKEN_STORE_KEY_ALT, token);
-      return token;
-    }
+    writeStore(TOKEN_STORE_KEY, token);
+    writeStore(TOKEN_STORE_KEY_ALT, token);
+    return token;
   }
 
   return loginWithLock(credentials, true);
@@ -5093,6 +5624,296 @@ async function loginWithPassword(params) {
   persistGlobalParam("email", credentials.username);
   persistGlobalParam("username", credentials.username);
   return { token: token, data: { token: token } };
+}
+
+/**
+ * 检查登录状态：读取缓存 Token 并真实请求一次需登录接口验证有效性。
+ * 只读校验，绝不触发自动登录（jwtRetryDone=true）。
+ */
+async function checkLoginStatus(params) {
+  params = await ensureGlobalParams(params || {});
+  var VERSION_TAG = "模块版本 5.2.5";
+  var token = String(
+    (await resolveGlobalParamAsync("apiToken", params, LOGIN_TOKEN_ALIASES)) || ""
+  ).trim();
+  if (!token) token = String((await readFirstStoreAsync([TOKEN_STORE_KEY, TOKEN_STORE_KEY_ALT])) || "").trim();
+
+  if (!token) {
+    // 诊断：逐项检查存储键，定位"回调已缓存但检查读不到"的问题
+    var diag = [];
+    try {
+      var diagKeys = [
+        ["主缓存", TOKEN_STORE_KEY],
+        ["备用缓存", TOKEN_STORE_KEY_ALT],
+        ["过期时间", TOKEN_EXPIRES_KEY],
+      ];
+      for (var di = 0; di < diagKeys.length; di++) {
+        var dv = "";
+        try {
+          dv = String((await readStoreAsync(diagKeys[di][1])) || "");
+        } catch (e) {
+          dv = "读取异常:" + String((e && e.message) || e);
+        }
+        if (dv) dv = dv.slice(0, 16) + "…(len " + dv.length + ")";
+        diag.push(diagKeys[di][0] + "[" + diagKeys[di][1] + "] = " + (dv || "(空)"));
+      }
+    } catch (e) {}
+    try {
+      await Widget.alert({
+        title: "未登录",
+        message:
+          VERSION_TAG +
+          "\n\n当前没有可用的缓存 Token。\n\n请先在全局参数填写账号密码，然后点「网页登录（验证码回填）」完成登录。" +
+          (diag.length ? "\n\n—— 存储诊断 ——\n" + diag.join("\n") : ""),
+        confirmText: "知道了",
+      });
+    } catch (e) {}
+    return { message: "未登录：无缓存 Token" + (diag.length ? "；" + diag.join("；") : "") };
+  }
+
+  // 用 TOP250 接口 limit=1 探测 token 有效性（auth 但禁止自动重登）
+  try {
+    var probeParams = Object.assign({}, params, { apiToken: token });
+    await apiGet(
+      "/v1/movies/top",
+      { type: "all", page: 1, limit: 1, start_rank: 1, ignore_watched: false },
+      probeParams,
+      { auth: true, jwtRetryDone: true }
+    );
+    var savedAt = Number(await readFirstStoreAsync([TOKEN_SAVEDAT_KEY, TOKEN_SAVEDAT_KEY_ALT])) || 0;
+    var when = savedAt ? new Date(savedAt).toLocaleString() : "未知";
+    var devId = String(readStore(JD_V2_DEVICE_ID_KEY) || "").trim();
+    var offMs = getClockOffsetMs();
+    try {
+      await Widget.alert({
+        title: "登录状态正常",
+        message:
+          VERSION_TAG +
+          "\n\nToken 有效，已通过服务端校验。" +
+          "\n\nToken: " + token.slice(0, 12) + "…(长度 " + token.length + ")" +
+          "\n缓存时间：" + when +
+          "\n\n—— 签名诊断 ——" +
+          "\n设备 ID: " + (devId ? devId.slice(0, 24) + "…" : "(未登记)") +
+          "\n时钟偏差: " + (offMs ? Math.round(offMs / 1000) + " 秒（已自动校正）" : "无（本地时间正常）") +
+          "\n签名通道: " + (devId ? "设备签名正常" : "待登记"),
+        confirmText: "好的",
+      });
+    } catch (e) {}
+    return { message: "登录状态正常（Token 有效）" };
+  } catch (err) {
+    var msg = String((err && err.message) || err || "");
+    var invalid = /JWT|請登錄|请登录|登錄|失效|Unauthorized/i.test(msg);
+    var tokenProfile =
+      "Token: " + token.slice(0, 12) + "…(长度 " + token.length + "，含点 " + (token.match(/\./g) || []).length + " 个)";
+    var devId = String(readStore(JD_V2_DEVICE_ID_KEY) || "").trim();
+    var offMs = getClockOffsetMs();
+    try {
+      await Widget.alert({
+        title: invalid ? "登录已失效" : "校验失败",
+        message:
+          VERSION_TAG +
+          "\n\n" + tokenProfile +
+          "\n\n—— 签名诊断 ——" +
+          "\n设备 ID: " + (devId ? devId.slice(0, 24) + "…" : "(未登记)") +
+          "\n时钟偏差: " + (offMs ? Math.round(offMs / 1000) + " 秒（已自动校正）" : "无记录（未学到或本地时间正常）") +
+          "\n\n服务端原始响应：" + msg +
+          "\n\n" + (invalid
+            ? "服务端判定 Token 无效。若 Token 长度明显偏短（正常 JWT 约 200-400 字符），说明回调传参被截断。"
+            : /签名/i.test(msg)
+              ? "签名被拒：请先刷新任意首页模块让脚本学习时钟偏差，再点「重新登记签名」后重试。"
+              : "网络或服务端异常，请稍后重试。"),
+        confirmText: "知道了",
+      });
+    } catch (e) {}
+    return { message: (invalid ? "登录已失效: " : "校验失败: ") + msg };
+    return { message: (invalid ? "登录已失效: " : "校验失败: ") + msg };
+  }
+}
+
+/**
+ * rex 0.1.0 网页登录：从全局参数/本地凭证取账号密码，打开登录助手页。
+ * 助手页只负责加载验证码图片 + 收集用户输入，回跳 callback 后由脚本携带
+ * 账号密码 + 验证码调用登录接口，Token 写入本地缓存。
+ */
+async function openWebLogin(params) {
+  params = await ensureGlobalParams(params || {});
+
+  // 账号密码：全局参数优先，回落本地凭证缓存
+  var username = String(
+    (await resolveGlobalParamAsync("email", params, LOGIN_USER_ALIASES)) || ""
+  ).trim();
+  var password = String(
+    (await resolveGlobalParamAsync("password", params, LOGIN_PASS_ALIASES)) || ""
+  ).trim();
+  if (!username || !password) {
+    try {
+      var stored = await getStoredLoginCredentials();
+      if (!username) username = stored.username;
+      if (!password) password = stored.password;
+    } catch (e) {}
+  }
+  if (!username || !password) {
+    try {
+      await Widget.alert({
+        title: "缺少账号密码",
+        message: "请先在设置→全局参数填写 JavDB 账号（邮箱）和密码，再使用网页登录。",
+        confirmText: "知道了",
+      });
+    } catch (e) {}
+    return { message: "请先在全局参数填写账号密码" };
+  }
+
+  var helper = String(
+    (await resolveGlobalParamAsync("loginHelperUrl", params)) || ""
+  ).trim();
+  if (!helper) {
+    try {
+      await Widget.alert({
+        title: "未配置登录助手页",
+        message:
+          "请先把 javdb-web-login.html 部署到任意静态托管（如 GitHub Pages），再把地址填入全局参数「登录助手页地址」。",
+        confirmText: "知道了",
+      });
+    } catch (e) {}
+    return { message: "请先在全局参数填写「登录助手页地址」" };
+  }
+
+  // 账号密码随 query 带给助手页（仅用于该页发起登录请求），验证码端点支持参数覆盖
+  var sep = helper.indexOf("?") >= 0 ? "&" : "?";
+  var target =
+    helper +
+    sep +
+    "email=" + encodeURIComponent(username) +
+    "&password=" + encodeURIComponent(password);
+  var captchaUrl = String(
+    (await resolveGlobalParamAsync("captchaImageUrl", params)) || ""
+  ).trim();
+  if (captchaUrl) target += "&captchaUrl=" + encodeURIComponent(captchaUrl);
+
+  try {
+    // 引擎 0.1.0+：App 自动附带 callback=rex://module-callback?id=forward.javdb&action=onLoginCode
+    await Widget.openWebView({ url: target, title: "JavDB 登录" });
+    return { refresh: true };
+  } catch (err) {
+    return {
+      message: "打开网页失败（需 0.1.0+ 引擎且在设置页触发）: " + String((err && err.message) || err),
+    };
+  }
+}
+
+/** 网页回调：接收 Token（网页直登成功）或验证码（脚本侧登录），写入本地缓存 */
+async function onLoginCodeCallback(params) {
+  params = params || {};
+  // 兼容回调参数嵌套在 data / payload 里的情况
+  var srcParams = params.data && typeof params.data === "object" ? params.data : params;
+  if (srcParams !== params && srcParams.data && typeof srcParams.data === "object") {
+    srcParams = srcParams.data;
+  }
+  var token = String(
+    srcParams.token || srcParams.apiToken || params.token || params.apiToken || ""
+  ).trim();
+  var captcha = String(
+    srcParams.captcha ||
+      srcParams.code ||
+      srcParams.otp ||
+      srcParams.verification_code ||
+      params.captcha ||
+      params.code ||
+      ""
+  ).trim();
+
+  // 无任何回调参数：几乎肯定是用户在设置页手动点了本按钮（本按钮由网页登录页自动回调触发）
+  if (!token && !captcha) {
+    var hasAnyParam = false;
+    try {
+      for (var k in params) {
+        if (k && params[k] !== undefined && params[k] !== null && String(params[k]) !== "") {
+          hasAnyParam = true;
+          break;
+        }
+      }
+    } catch (e) {}
+    if (!hasAnyParam) {
+      try {
+        await Widget.alert({
+          title: "无需手动点击",
+          message:
+            "「处理登录回调」由网页登录页成功后自动触发，手动点击不携带数据。\n\n如需登录，请点「网页登录（验证码回填）」按钮。",
+          confirmText: "知道了",
+        });
+      } catch (e) {}
+      return { message: "本按钮由网页登录自动回调，无需手动点击" };
+    }
+    try {
+      await Widget.alert("提示", "回调未携带验证码（captcha 参数为空）");
+    } catch (e) {}
+    return { message: "回调未携带验证码" };
+  }
+
+  // 分支一：助手页网页端登录成功，直接回传 Token → 缓存生效
+  if (token) {
+    var fingerprint = "";
+    try {
+      var stored0 = await getStoredLoginCredentials();
+      fingerprint = credentialFingerprint(stored0.username, stored0.password);
+    } catch (e) {
+      fingerprint = "";
+    }
+    try {
+      await persistLoginToken(token, fingerprint);
+    } catch (persistErr) {
+      var pmsg = "Token 缓存失败: " + String((persistErr && persistErr.message) || persistErr);
+      try {
+        await Widget.alert("登录缓存失败", pmsg);
+      } catch (e) {}
+      return { message: pmsg, refresh: true };
+    }
+    try {
+      await Widget.alert({
+        title: "登录成功",
+        message: "已缓存网页登录返回的 Token：" + token.slice(0, 12) + "…\n\n可用「检查登录状态」确认有效性。",
+        confirmText: "好的",
+      });
+    } catch (e) {}
+    return { message: "登录成功，Token 已缓存", refresh: true };
+  }
+
+  // 分支二：脚本侧携带账号密码 + 验证码调登录接口
+  var loginParams = await ensureGlobalParams({});
+  var username = String(
+    (await resolveGlobalParamAsync("email", loginParams, LOGIN_USER_ALIASES)) || ""
+  ).trim();
+  var password = String(
+    (await resolveGlobalParamAsync("password", loginParams, LOGIN_PASS_ALIASES)) || ""
+  ).trim();
+  if (!username || !password) {
+    var stored = await getStoredLoginCredentials();
+    if (!username) username = stored.username;
+    if (!password) password = stored.password;
+  }
+  if (!username || !password) {
+    try {
+      await Widget.alert("登录失败", "全局参数中缺少账号密码");
+    } catch (e) {}
+    return { message: "全局参数中缺少账号密码" };
+  }
+
+  try {
+    var loginToken = await doLogin(username, password, captcha);
+    await persistLoginToken(loginToken, credentialFingerprint(username, password));
+    persistGlobalParam("email", username);
+    persistGlobalParam("username", username);
+    try {
+      await Widget.alert("登录成功", "验证码登录成功，Token 已缓存");
+    } catch (e) {}
+    return { message: "验证码登录成功，Token 已缓存", refresh: true };
+  } catch (err) {
+    var msg = String((err && err.message) || err || "未知错误");
+    try {
+      await Widget.alert("验证码登录失败", msg);
+    } catch (e) {}
+    return { message: "验证码登录失败: " + msg, refresh: true };
+  }
 }
 
 /**
@@ -5694,12 +6515,20 @@ function parseMagnetSizeFromUri(magnet) {
 function parseMagnetFlags(text) {
   text = String(text || "");
   var uhd = /4k\d*|\b2160\b|\buhd\b/i.test(text);
+  // LTX（AI 无码破解）标识：按独立单词识别（LTX / [ltx] / ltx破解），不把普通无码/去码当作 LTX
+  var ltx = /(?:^|[^a-z])ltx(?:[^a-z]|$)/i.test(text);
   return {
     cnsub: /字幕|中字|中文|cnsub|chs|subbed|[-_.]C(?:H)?(?:[-_.]|$)/i.test(text),
     hd: uhd || /\bHD\b|\bFHD\b|1080|720p/i.test(text),
     uhd: uhd,
-    uncensored: /破解|流出|无码|uncensored|uncen|-uc\b|leak/i.test(text),
+    ltx: ltx,
+    uncensored: ltx || /破解|流出|无码|uncensored|uncen|-uc\b|leak/i.test(text),
   };
+}
+
+/** LTX 系（无码破解）磁力：最高优先级，且不参与 1G 桶去重过滤 */
+function isLtxMagnet(m) {
+  return !!(m && (m.ltx || /(?:^|[^a-z])ltx(?:[^a-z]|$)/i.test(String(m.name || "") + " " + String(m.magnet || ""))));
 }
 
 function trimMagnetUri(raw) {
@@ -5956,6 +6785,7 @@ function normalizeMagnetEntry(raw, code, source) {
     hd: !!(raw.hd || flags.hd || raw.uhd || flags.uhd),
     uhd: !!(raw.uhd || flags.uhd),
     uncensored: !!(raw.uncensored || flags.uncensored),
+    ltx: !!(raw.ltx || flags.ltx),
     source: src,
     sources: sources,
     magnet: magnet || buildMagnetUrl(hash),
@@ -5964,6 +6794,7 @@ function normalizeMagnetEntry(raw, code, source) {
 
 function magnetTagScore(m) {
   var score = 0;
+  if (m && m.ltx) score += 2000; // LTX 系无码：最高优先级
   if (m && m.uncensored) score += 1000;
   if (m && m.cnsub) score += 100;
   if (m && m.uhd) score += 30;
@@ -5976,14 +6807,6 @@ function compareMagnetPriority(a, b) {
   var tagDiff = magnetTagScore(a) - magnetTagScore(b);
   if (tagDiff !== 0) return tagDiff;
   return Number(a.size || 0) - Number(b.size || 0);
-}
-
-function magnetGbBucket(sizeMb) {
-  var mb = Number(sizeMb || 0);
-  if (!Number.isFinite(mb) || mb <= 0) return "unknown";
-  var gb = mb / 1024;
-  if (gb < 1) return "0";
-  return String(Math.floor(gb));
 }
 
 function mergeMagnetCandidateMeta(preferred, other) {
@@ -6014,6 +6837,7 @@ function mergeMagnetCandidateMeta(preferred, other) {
   preferred.hd = !!(preferred.hd || other.hd || preferred.uhd || other.uhd);
   preferred.uhd = !!(preferred.uhd || other.uhd);
   preferred.uncensored = !!(preferred.uncensored || other.uncensored);
+  preferred.ltx = !!(preferred.ltx || other.ltx);
   if ((!preferred.magnet || preferred.magnet.length < 20) && other.magnet) preferred.magnet = other.magnet;
   return preferred;
 }
@@ -6043,18 +6867,10 @@ function mergeMagnetLists(apiMagnets, reviewMagnets, code) {
 }
 
 function dedupeMagnetsByGbBucket(magnets) {
-  var buckets = {};
-  (magnets || []).forEach(function (m) {
-    var key = magnetGbBucket(m.size);
-    buckets[key] = pickBetterMagnet(buckets[key], m);
+  // 已移除 1G 桶去重规则：仅按优先级排序（LTX 系置顶），hash 去重由 mergeMagnetLists 负责
+  return (magnets || []).slice().sort(function (a, b) {
+    return compareMagnetPriority(b, a);
   });
-  return Object.keys(buckets)
-    .map(function (key) {
-      return buckets[key];
-    })
-    .sort(function (a, b) {
-      return Number(b.size || 0) - Number(a.size || 0);
-    });
 }
 
 function mergeAndDedupeMagnets(apiMagnets, reviewMagnets, code) {
@@ -6064,6 +6880,7 @@ function mergeAndDedupeMagnets(apiMagnets, reviewMagnets, code) {
 
 function buildMagnetTraitFlags(m) {
   var flags = [];
+  if (m && m.ltx) flags.push("LTX");
   if (m && m.uncensored) flags.push("破解");
   if (m && m.cnsub) flags.push("中字");
   if (m && m.uhd) flags.push("4K");
@@ -7316,9 +8133,14 @@ function jdMagNormalizeItems(items, code) {
       uhd: tags.indexOf("4K") >= 0,
       uncensored: tags.indexOf("无码") >= 0,
     }, code, "18mag");
-    if (item) output.push(item);
+  if (item) output.push(item);
   });
-  return output.sort(function (a, b) { return Number(b.size || 0) - Number(a.size || 0); });
+  // LTX 系无码磁力置顶（最高优先级），其余仍按体积从大到小
+  return output.sort(function (a, b) {
+    var ltxDiff = (isLtxMagnet(b) ? 1 : 0) - (isLtxMagnet(a) ? 1 : 0);
+    if (ltxDiff) return ltxDiff;
+    return Number(b.size || 0) - Number(a.size || 0);
+  });
 }
 
 /* ===== module: 10-visual-hd-images.js ===== */
@@ -7350,6 +8172,7 @@ var DMM_CONTENT_PREFIX_MAP = {
   FGAN: "1",
   FSNF: "1",
   FLAV: "1",
+  DLDSS: "1",
   NAAC: "h_706",
   NHDTC: "1",
   KUSE: "1",
@@ -7419,6 +8242,8 @@ var DMM_DIRECT_PREFIXES = {
   MKMP: 1,
   MADM: 1,
   IPZZ: 1,
+  IDPC: 1,
+  DLDSS: 1,
   IPZ: 1,
   IPX: 1,
   NGOD: 1,
@@ -7504,6 +8329,11 @@ var DMM_DIRECT_PREFIXES = {
   DSOD: 1,
   DSS: 1,
   EYAN: 1,
+  CEMD: 1,
+  DNJR: 1,
+  MDBK: 1,
+  MVG: 1,
+  NSFS: 1,
   FJIN: 1,
   GQHB: 1,
   HJMO: 1,
@@ -7548,7 +8378,6 @@ var DMM_DIRECT_PREFIXES = {
 };
 var DMM_DIRECT_BLOCKED_CODES = {
   "START-227": 1,
-  "IPZZ-899": 1,
   "START-334": 1,
   "START-302": 1,
   "START-349": 1,
@@ -7921,6 +8750,11 @@ async function loadTop250(params) {
     return enrichListMovies(movies, params);
   } catch (error) {
     var msg = String((error && error.message) || error || "");
+    if (/UpgradeRequired|請更新|请更新|图形验证码|网页登录/i.test(msg)) {
+      throw new Error(
+        "TOP250 登录已失效：服务端 2026-12 起强制验证码登录，请到设置页点「网页登录（验证码回填）」重新登录后重试"
+      );
+    }
     if (/请先设置 JavDB 账号密码|请填写账号|请在全局参数填写/i.test(msg)) {
       throw new Error("TOP250 需要登录：请在设置→全局参数填写账号和密码后重试");
     }
@@ -8203,10 +9037,17 @@ if (typeof module !== "undefined" && module.exports) {
     loadMakers: loadMakers,
     loadLatest: loadLatest,
     loadTop250: loadTop250,
+    loadLtxCrack: loadLtxCrack,
+    loadCuratedClassics: loadCuratedClassics,
     searchMovies: searchMovies,
     searchGlobal: searchGlobal,
     loadDetail: loadDetail,
     loginAccount: loginAccount,
+    openWebLogin: openWebLogin,
+    reRegisterSignature: reRegisterSignature,
+    checkLoginStatus: checkLoginStatus,
+    onLoginCodeCallback: onLoginCodeCallback,
+    doLogin: doLogin,
     buildMagnetRelatedItems: buildMagnetRelatedItems,
     handleGuangyaMagnetSave: handleGuangyaMagnetSave,
     extractMagnetsFromText: extractMagnetsFromText,
@@ -16223,7 +17064,9 @@ async function fetchActressTagMovies(params, actressId) {
       page: page,
       limit: RANKING_PAGE_LIMIT,
     },
-    params
+    params,
+    // 匿名优先（减少账号请求量防封控）；若匿名被拒且本地有 Token，apiGet 会自动转 Token 通道兜底
+    { auth: false }
   );
   return (data && data.movies) || [];
 }
@@ -16329,7 +17172,9 @@ async function loadMaker(params) {
         page: page,
         limit: RANKING_PAGE_LIMIT,
       },
-      params
+      params,
+      // 匿名优先（减少账号请求量防封控）；若匿名被拒且本地有 Token，apiGet 会自动转 Token 通道兜底
+      { auth: false }
     );
     return enrichListMovies((data && data.movies) || [], params);
   } catch (error) {
@@ -16411,6 +17256,197 @@ async function loadDMMRanking(params) {
     return enrichListMovies(movies, params);
   } catch (error) {
     console.error("[javdb] DMM女优榜单失败:", (error && error.message) || error);
+    throw error;
+  }
+}
+
+/* ========================= LTX 专区 & 甄选片单 ========================= */
+
+/** LTX 排序参数 → 搜索/列表 API 排序 */
+function mapLtxSort(sortBy) {
+  var s = String(sortBy || "").toLowerCase();
+  if (/score|rating/.test(s)) return { movie_sort_by: "score" };
+  if (/release|date|publish/.test(s)) return { movie_sort_by: "release" };
+  return { movie_sort_by: "fav" }; // collected_desc 默认：最多收藏
+}
+
+function isLtxTitleMovie(movie) {
+  if (!movie) return false;
+  var text = String(movie.title || movie.original_title || movie.number || movie.video_number || "");
+  return /(?:^|[^a-z])ltx(?:[^a-z]|$)/i.test(text);
+}
+
+/**
+ * LTX 专区：LTX 无码破解影片
+ * 实现：优先搜索关键词 "LTX"（收藏最多排序），结果按番号前缀/年份过滤；
+ * 搜索为空时回退「最新-无码」列表再过滤 LTX 标题。
+ */
+async function loadLtxCrack(params) {
+  try {
+    params = await ensureApiSession(params || {});
+    var page = Number((params && params.page) || 1) || 1;
+    var sort = mapLtxSort(params && params.sort_by);
+    var prefix = String((params && params.ltx_number_prefix) || "").trim().toLowerCase();
+    var year = String((params && params.ltx_release_year) || "").trim();
+
+    var movies = [];
+    try {
+      var search = await apiGet(
+        "/v2/search",
+        Object.assign(
+          { q: "LTX", type: "video", page: page, limit: RANKING_PAGE_LIMIT },
+          sort
+        ),
+        params,
+        { auth: true }
+      );
+      movies = (search && search.movies) || [];
+    } catch (eSearch) {
+      console.error("[javdb] LTX 搜索失败，回退最新-无码:", (eSearch && eSearch.message) || eSearch);
+    }
+
+    if (!movies.length) {
+      var latest = await apiGet(
+        "/v1/movies/latest",
+        { page: page, filter_by: "uncensored" },
+        params,
+        { auth: !!cachedJdbToken(params) }
+      );
+      movies = (latest && latest.movies) || [];
+    }
+
+    var searchSucceeded = movies.length > 0;
+    // 服务端已按 q=LTX 匹配；客户端过滤仅作兜底，过滤后为空时保留原始结果
+    var ltxFiltered = movies.filter(isLtxTitleMovie);
+    if (searchSucceeded && !ltxFiltered.length) ltxFiltered = movies;
+    movies = ltxFiltered;
+    if (prefix) {
+      var prefixFiltered = movies.filter(function (m) {
+        var num = String(m.number || m.video_number || "").toLowerCase();
+        return num.indexOf(prefix) === 0;
+      });
+      if (prefixFiltered.length) movies = prefixFiltered;
+    }
+    if (year) {
+      var yearFiltered = movies.filter(function (m) {
+        return String(m.release_date || m.released_at || "").indexOf(year) === 0;
+      });
+      if (yearFiltered.length) movies = yearFiltered;
+    }
+    if (!movies.length) throw new Error("LTX 专区未找到影片（服务端无匹配数据）");
+    return enrichListMovies(movies, params);
+  } catch (error) {
+    console.error("[javdb] LTX 专区失败:", (error && error.message) || error);
+    throw error;
+  }
+}
+
+/** 当红女优代表作：片单内置女优 id（与女优榜单/新人榜使用同一套 id） */
+var CURATED_TOP20_ACTRESSES = [
+  { id: "EvkJ", name: "河北彩花" },
+  { id: "RAnD", name: "相沢みなみ" },
+  { id: "0RkDa", name: "楓芙爱" },
+  { id: "b5Z0", name: "青空光" },
+  { id: "YnZ1K", name: "宮下玲奈" },
+  { id: "ZzNm", name: "神宮寺奈緒" },
+  { id: "n51V", name: "橘梨紗" },
+  { id: "0JEb", name: "大桥未久" },
+  { id: "Av2e", name: "三上悠亚" },
+  { id: "0dKX", name: "桃乃木香奈" },
+  { id: "gwE", name: "桃谷エリカ" },
+  { id: "neRNX", name: "瀬戸環奈" },
+  { id: "BzpA", name: "本庄铃" },
+  { id: "p3kMZ", name: "楓可怜" },
+  { id: "bvWB", name: "樱空桃" },
+  { id: "RJM8", name: "新有菜" },
+  { id: "KxPb", name: "凉森玲梦" },
+  { id: "p33Qb", name: "八掛海" },
+  { id: "bAv5g", name: "白上咲花" },
+  { id: "M4Q7", name: "青空光 II" },
+];
+
+/** 主题片单的关键词候选（依次尝试，首个有结果的生效） */
+var CURATED_KEYWORD_SETS = {
+  "curated-story-masterpieces": ["剧情", "劇情", "ドラマ"],
+  "curated-couples-choice": ["情侣", "情侶", "夫婦", "夫妇"],
+};
+
+/**
+ * 甄选片单（编辑精选）：
+ * - curated-top20-superstars：当红女优每人一部最高分代表作
+ * - curated-story-masterpieces / curated-couples-choice：主题关键词搜索（评分排序）
+ * sort_by=source 保持片单顺序；score/published 转为对应 API 排序
+ */
+async function loadCuratedClassics(params) {
+  try {
+    var column = String((params && params.curated_column) || "curated-top20-superstars").trim();
+    var sortBy = String((params && params.sort_by) || "source").toLowerCase();
+
+    // TOP20 只走匿名 tags 接口：无需登录
+    if (column !== "curated-top20-superstars") {
+      params = await ensureApiSession(params || {});
+    }
+    var page = Number((params && params.page) || 1) || 1;
+
+    var pickSort = function (movies) {
+      if (sortBy === "score") {
+        movies = movies.slice().sort(function (a, b) {
+          return (Number(b.score) || 0) - (Number(a.score) || 0);
+        });
+      } else if (sortBy === "published" || sortBy === "release") {
+        movies = movies.slice().sort(function (a, b) {
+          return String(b.release_date || "").localeCompare(String(a.release_date || ""));
+        });
+      }
+      var size = RANKING_PAGE_LIMIT;
+      var start = (page - 1) * size;
+      return movies.slice(start, start + size);
+    };
+
+    if (column === "curated-top20-superstars") {
+      var pageSize = RANKING_PAGE_LIMIT;
+      var startIdx = (page - 1) * pageSize;
+      var picked = [];
+      for (var i = startIdx; i < CURATED_TOP20_ACTRESSES.length && picked.length < pageSize; i++) {
+        try {
+          var one = await fetchActressTagMovies(params, CURATED_TOP20_ACTRESSES[i].id);
+          if (!one || !one.length) continue;
+          var best = one.slice().sort(function (a, b) {
+            return (Number(b.score) || 0) - (Number(a.score) || 0);
+          })[0];
+          best = Object.assign({}, best, {
+            _curated_note: "代表作 · " + CURATED_TOP20_ACTRESSES[i].name,
+          });
+          picked.push(best);
+        } catch (eOne) {
+          console.error("[javdb] 甄选片单女优跳过 " + CURATED_TOP20_ACTRESSES[i].name + ":", (eOne && eOne.message) || eOne);
+        }
+      }
+      if (!picked.length) throw new Error("甄选片单（当红代表作）未取到影片");
+      return enrichListMovies(pickSort(picked), params);
+    }
+
+    var keywords = CURATED_KEYWORD_SETS[column];
+    if (!keywords) throw new Error("未知片单: " + column);
+    var movies = [];
+    for (var ki = 0; ki < keywords.length && !movies.length; ki++) {
+      try {
+        var searchSort = sortBy === "score" ? "score" : sortBy === "published" ? "release" : "score";
+        var data = await apiGet(
+          "/v2/search",
+          { q: keywords[ki], type: "video", movie_sort_by: searchSort, page: page, limit: RANKING_PAGE_LIMIT },
+          params,
+          { auth: true }
+        );
+        movies = (data && data.movies) || [];
+      } catch (eKw) {
+        console.error("[javdb] 片单关键词 " + keywords[ki] + " 失败:", (eKw && eKw.message) || eKw);
+      }
+    }
+    if (!movies.length) throw new Error("甄选片单未找到影片");
+    return enrichListMovies(pickSort(movies), params);
+  } catch (error) {
+    console.error("[javdb] 甄选片单失败:", (error && error.message) || error);
     throw error;
   }
 }
