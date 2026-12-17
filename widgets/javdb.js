@@ -1310,7 +1310,7 @@ function firstEnumValue(options) {
 WidgetMetadata = {
   id: "forward.javdb",
   title: "JavDB",
-  version: "5.2.2",
+  version: "5.2.3",
   requiredVersion: "0.1.0",
   description: "JavDB：榜单/厂牌/分类浏览；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级；网页登录验证码回填",
   author: "老头",
@@ -4772,11 +4772,7 @@ async function ensureV2Device() {
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
         var headers = buildV2Headers(JD_V2_APP_KEY_ID, JD_V2_APP_KEY, "POST", path, "", "", "", "en");
-        var resp = await Widget.http.post(url, "", {
-          headers: headers,
-          allow_redirects: true,
-          timeout: 20000,
-        });
+        var resp = await widgetHttp("POST", url, { headers: headers, timeout: 20000, body: "" });
         // 设备登记响应同样学习服务端时钟
         learnClockOffset(getHeaderCI(resp, "date") || getHeaderCI(resp, "Date"));
         var payload = parseApiPayload(resp);
@@ -4971,32 +4967,30 @@ async function widgetHttp(method, url, options) {
   var headerFactory = options.headerFactory;
   try {
     // ForwardWidgets: get(url, options) / post(url, body, options)
-    var httpOpts = {
-      headers: options.headers || (options.headerFactory ? options.headerFactory() : {}),
-      allow_redirects: true,
-      timeout: options.timeout || 30000,
-    };
+    // 注意：Rex get/post 快捷方法会忽略 timeout（仅 request 支持），故超时统一走 request
+    var baseHeaders = options.headers || (headerFactory ? headerFactory() : {});
+    var timeout = options.timeout || 30000;
     var resp;
-    if (method === "POST") {
-      var postBody = options.body !== undefined ? options.body : {};
-      if (typeof Widget.http.post === "function") {
-        resp = await Widget.http.post(url, postBody, httpOpts);
-      } else if (typeof Widget.http.request === "function") {
-        resp = await Widget.http.request(
-          url,
-          Object.assign({ method: "POST", body: postBody }, httpOpts)
-        );
-      } else {
-        resp = await Widget.http.get(
-          url,
-          Object.assign({}, httpOpts, {
-            method: "POST",
-            body: typeof postBody === "string" ? postBody : JSON.stringify(postBody),
-          })
-        );
+    if (typeof Widget.http.request === "function") {
+      // 统一走 Widget.http.request（唯一支持 timeout/自定义头的完整接口）
+      var reqOpts = {
+        url: url,
+        method: method,
+        headers: baseHeaders,
+        timeout: Math.min(40, Math.max(3, Math.round(timeout / 1000))),
+        allow_redirects: options.allow_redirects !== false,
+      };
+      if (method === "POST") {
+        reqOpts.body = options.body !== undefined ? options.body : "";
       }
+      resp = await Widget.http.request(reqOpts);
+    } else if (method === "POST") {
+      resp = await Widget.http.post(url, options.body !== undefined ? options.body : {}, {
+        headers: baseHeaders,
+        allow_redirects: true,
+      });
     } else {
-      resp = await Widget.http.get(url, httpOpts);
+      resp = await Widget.http.get(url, { headers: baseHeaders, allow_redirects: true });
     }
     var status = resp && (resp.status || resp.statusCode);
     if (status && Number(status) >= 400) {
@@ -5005,19 +4999,13 @@ async function widgetHttp(method, url, options) {
         var errBody = typeof resp.data === "string" ? JSON.parse(resp.data) : resp.data;
         action = (errBody && (errBody.action || errBody.message)) || "";
       } catch (e) {}
-      // 仅签名相关错误刷新 jdsignature 重试，避免业务 400（未激活/密码错误等）空转
-      if (retry < 2 && /signature|expired|签名|jdsignature|ParameterInvalid/i.test(String(action))) {
-        return widgetHttp(method, url, Object.assign({}, options, { retry: retry + 1 }));
-      }
       throw new Error("HTTP " + status + (action ? " (" + action + ")" : "") + ": " + url);
     }
     return resp;
   } catch (error) {
     var msg = String((error && error.message) || error || "");
-    if (retry < 2 && /unacceptable|signature|expired|签名|jdsignature|ParameterInvalid/i.test(msg)) {
-      return widgetHttp(method, url, Object.assign({}, options, { retry: retry + 1 }));
-    }
-    // 网络类失败（超时/连接/5xx/限流）退避后重试 1 次；签名类仍按原上限
+    // 网络类失败（超时/连接/5xx/限流）退避后重试 1 次；签名类错误不在此层重试
+    // （v2Request 会用全新 ts/nonce 重新签名，避免同头重放被判签名无效）
     if (
       retry < 1 &&
       /timeout|timed?\s*out|超时|ECONN|network|网络|HTTP 5\d\d|HTTP 429/i.test(msg)
@@ -5634,7 +5622,7 @@ async function loginWithPassword(params) {
  */
 async function checkLoginStatus(params) {
   params = await ensureGlobalParams(params || {});
-  var VERSION_TAG = "模块版本 5.2.2";
+  var VERSION_TAG = "模块版本 5.2.3";
   var token = String(
     (await resolveGlobalParamAsync("apiToken", params, LOGIN_TOKEN_ALIASES)) || ""
   ).trim();
