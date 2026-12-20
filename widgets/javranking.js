@@ -2548,13 +2548,21 @@ function extractMagnetsFromHtml(html) {
 function extractStillsFromHtml(html) {
   var stills = [];
   var seen = {};
+  // 新片剧照：站点自有静态 CDN（static.javranking.cc/video/preview-img/<id>/<n>.webp）
+  var reNew = /https?:\/\/static\.javranking\.cc\/video\/preview-img\/[^"'\\\s>]+\.(?:jpg|jpeg|png|webp)/gi;
+  // 旧片剧照：JavDB 样例图 CDN
   var re = /https?:\/\/c\d+\.jdbstatic\.com\/samples\/[^"'\\\s>]+\.(?:jpg|jpeg|png|webp)/gi;
   var m;
-  while ((m = re.exec(html))) {
-    if (seen[m[0]]) continue;
-    seen[m[0]] = true;
-    stills.push(m[0]);
+  function collect(regex) {
+    regex.lastIndex = 0;
+    while ((m = regex.exec(html))) {
+      if (seen[m[0]]) continue;
+      seen[m[0]] = true;
+      stills.push(m[0]);
+    }
   }
+  collect(reNew);
+  collect(re);
   return stills;
 }
 
@@ -2684,13 +2692,25 @@ async function resolveVideoIdByCode(code, params) {
 
 async function fetchVideoDetailHtml(videoId, params) {
   var locale = localeOf(params);
-  var url = SITE_ORIGIN + "/" + locale + "/videos/" + videoId + "/";
-  var data = await httpGet(url);
-  var html = responseToText(data);
-  if (!html || /Just a moment|cf-browser-verification/i.test(html.slice(0, 800))) {
-    throw new Error("详情页被拦截或为空: " + url);
+  var lastError = null;
+  // 主 locale 失败（被拦/超时/空页）时换另一语言路径重试一次（站点双语言路径内容一致）
+  var locales = locale === "en" ? ["en", "zh-hans"] : ["zh-hans", "en"];
+  for (var i = 0; i < locales.length; i++) {
+    var url = SITE_ORIGIN + "/" + locales[i] + "/videos/" + videoId + "/";
+    try {
+      var data = await httpGet(url);
+      var html = responseToText(data);
+      if (!html || /Just a moment|cf-browser-verification/i.test(html.slice(0, 800))) {
+        lastError = new Error("详情页被拦截或为空: " + url);
+        continue;
+      }
+      if (i > 0) console.log("[javranking] 详情页备用路径生效: " + url);
+      return html;
+    } catch (e) {
+      lastError = e;
+    }
   }
-  return html;
+  throw lastError || new Error("详情页不可用: videoId=" + videoId);
 }
 
 function findVideoInIndexById(index, videoId) {
@@ -3755,7 +3775,7 @@ async function enrichDetailFromHtml(base, videoId, params) {
       if (!stills.length) {
         $("img").each(function () {
           var src = $(this).attr("src") || $(this).attr("data-src") || "";
-          if (/jdbstatic\.com\/samples\//i.test(src)) stills.push(src);
+          if (/jdbstatic\.com\/samples\//i.test(src) || /static\.javranking\.cc\/video\/preview-img\//i.test(src)) stills.push(src);
         });
       }
       if (!genres.length) {
@@ -3798,6 +3818,14 @@ async function enrichDetailFromHtml(base, videoId, params) {
   stills.forEach(function (u) {
     if (u && backdropPaths.indexOf(u) < 0) backdropPaths.push(u);
   });
+  // 页面无剧照时的兜底：按番号规则生成 DMM/MGStage 高清剧照候选（纯 URL 构造，不发网络请求）
+  if (!backdropPaths.length && typeof buildHighResGallery === "function") {
+    try {
+      buildHighResGallery(code, 10).forEach(function (u) {
+        if (u && backdropPaths.indexOf(u) < 0) backdropPaths.push(u);
+      });
+    } catch (eGal) {}
+  }
   var siteOg = siteOgUrl(videoId);
   if (siteOg && backdropPaths.indexOf(siteOg) < 0) backdropPaths.unshift(siteOg);
 
