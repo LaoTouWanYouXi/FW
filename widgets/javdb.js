@@ -1310,9 +1310,9 @@ function firstEnumValue(options) {
 WidgetMetadata = {
   id: "forward.javdb",
   title: "JavDB",
-  version: "5.2.5",
+  version: "5.2.7",
   requiredVersion: "0.1.0",
-  description: "JavDB：榜单/厂牌/分类浏览；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级；网页登录验证码回填",
+  description: "JavDB：榜单/厂牌/分类浏览；随心推荐（随机聚合最近更新）；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级；网页登录验证码回填",
   author: "老头",
   site: API_SITE,
   // 站点 logo：JavDB 180x180 PNG（已验证 200 可用）
@@ -3012,6 +3012,14 @@ WidgetMetadata = {
             {
               "title": "2026年9月",
               "value": "2026-09"
+            },
+            {
+              "title": "2026年10月",
+              "value": "2026-10"
+            },
+            {
+              "title": "2026年11月",
+              "value": "2026-11"
             }
           ]
         },
@@ -3088,6 +3096,14 @@ WidgetMetadata = {
             {
               "title": "2026年9月",
               "value": "2026-09"
+            },
+            {
+              "title": "2026年10月",
+              "value": "2026-10"
+            },
+            {
+              "title": "2026年11月",
+              "value": "2026-11"
             }
           ]
         },
@@ -3169,6 +3185,23 @@ WidgetMetadata = {
             { title: "横图（宽屏）", value: "backdrop" },
           ] },
         { name: "curated_catalog_revision", title: "目录版本", type: "constant", value: "2.2.1-curated-20261103" },
+        { name: "page", title: "页码", type: "page", value: "1" },
+      ],
+    },
+    {
+      id: "loadRandomRecommend",
+      title: "随心推荐",
+      description: "从「最近更新」随机抽取多页合并洗牌，每次翻页/每日刷新一组推荐（匿名接口，无需登录）",
+      functionName: "loadRandomRecommend",
+      cacheDuration: 3600,
+      params: [
+        {
+          name: "filter_by",
+          title: "片种",
+          type: "enumeration",
+          enumOptions: LATEST_FILTER_ENUM,
+          value: "all",
+        },
         { name: "page", title: "页码", type: "page", value: "1" },
       ],
     },
@@ -5631,7 +5664,7 @@ async function loginWithPassword(params) {
  */
 async function checkLoginStatus(params) {
   params = await ensureGlobalParams(params || {});
-  var VERSION_TAG = "模块版本 5.2.5";
+  var VERSION_TAG = "模块版本 5.2.7";
   var token = String(
     (await resolveGlobalParamAsync("apiToken", params, LOGIN_TOKEN_ALIASES)) || ""
   ).trim();
@@ -8750,13 +8783,20 @@ async function loadLatest(params) {
     // 最近更新为公开接口：匿名浏览，不登录、不计账号请求
     params = await ensureGlobalParams(params || {});
     var page = Number(params.page || params.from || 1);
-    var filterBy = normalizeLatestFilter(params.filter_by);
+    // 兼容映夜首页参数：filter_by=magnets 表示「仅看有磁力」，片种改由 video_type 指定（all/0/1/2/3）
+    var magnetOnly = String(params.filter_by || "").trim().toLowerCase() === "magnets";
+    var filterBy = normalizeLatestFilter(magnetOnly ? params.video_type || "all" : params.filter_by || params.video_type);
     var data = await apiGet(
       "/v1/movies/latest",
       { page: page, filter_by: filterBy },
       params
     );
     var movies = (data && data.movies) || [];
+    if (magnetOnly) {
+      var withMagnets = filterMoviesWithMagnets(movies);
+      // 列表接口未返回磁力字段时（过滤后为空）回退展示全部，避免卡片空白
+      if (withMagnets.length) movies = withMagnets;
+    }
     if (!movies.length) throw new Error("暂无最近更新");
     return enrichListMovies(movies, params);
   } catch (error) {
@@ -8798,6 +8838,88 @@ async function loadTop250(params) {
       throw new Error("TOP250 登录失败：" + msg);
     }
     console.error("[javdb] TOP250 失败:", msg);
+    throw error;
+  }
+}
+
+/* ========================= 随心推荐（随机聚合最近更新） ========================= */
+
+var RANDOM_RECOMMEND_SOURCE_PAGES = 3; // 每次随机抽取的页数
+var RANDOM_RECOMMEND_MAX_PAGE = 20; // 随机页码上限（最近更新通常有数十页）
+var RANDOM_RECOMMEND_LIMIT = 24; // 每页展示数量
+
+/** 基于字符串种子的确定性伪随机（mulberry32）：同一天同一页码返回同一组推荐 */
+function seededRandom(seedText) {
+  var h = 1779033703 ^ String(seedText || "").length;
+  var text = String(seedText || "");
+  for (var i = 0; i < text.length; i++) {
+    h = Math.imul(h ^ text.charCodeAt(i), 3432918353);
+    h = (h << 13) | (h >>> 19);
+  }
+  return function () {
+    h = Math.imul(h ^ (h >>> 16), 2246822507);
+    h = Math.imul(h ^ (h >>> 13), 3266489909);
+    return ((h ^= h >>> 16) >>> 0) / 4294967296;
+  };
+}
+
+function shuffleSeeded(list, rand) {
+  var arr = (list || []).slice();
+  for (var i = arr.length - 1; i > 0; i--) {
+    var j = Math.floor(rand() * (i + 1));
+    var tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+function dedupeMoviesByKey(movies) {
+  var seen = {};
+  var out = [];
+  (movies || []).forEach(function (movie) {
+    if (!movie) return;
+    var key = String(movie.id || movie.uuid || movie.number || "");
+    if (key && seen[key]) return;
+    if (key) seen[key] = 1;
+    out.push(movie);
+  });
+  return out;
+}
+
+/** 随心推荐：随机抽取「最近更新」多页合并后按种子洗牌；公开接口匿名浏览，不登录 */
+async function loadRandomRecommend(params) {
+  try {
+    params = await ensureGlobalParams(params || {});
+    var page = Number(params.page || params.from || 1) || 1;
+    var filterBy = normalizeLatestFilter(params.filter_by);
+    var dayKey = new Date().toISOString().slice(0, 10);
+    var rand = seededRandom("javdb-random:" + dayKey + ":" + filterBy + ":" + page);
+    var picked = {};
+    var pages = [];
+    while (pages.length < RANDOM_RECOMMEND_SOURCE_PAGES) {
+      var p = 1 + Math.floor(rand() * RANDOM_RECOMMEND_MAX_PAGE);
+      if (picked[p]) continue;
+      picked[p] = 1;
+      pages.push(p);
+    }
+    var results = await Promise.all(
+      pages.map(function (p) {
+        return apiGet("/v1/movies/latest", { page: p, filter_by: filterBy }, params).catch(function () {
+          return null;
+        });
+      })
+    );
+    var merged = [];
+    results.forEach(function (data) {
+      merged = merged.concat((data && data.movies) || []);
+    });
+    merged = dedupeMoviesByKey(merged);
+    if (!merged.length) throw new Error("随心推荐暂无数据");
+    var shuffled = shuffleSeeded(merged, rand).slice(0, RANDOM_RECOMMEND_LIMIT);
+    return enrichListMovies(shuffled, params);
+  } catch (error) {
+    console.error("[javdb] 随心推荐失败:", (error && error.message) || error);
     throw error;
   }
 }
@@ -12566,6 +12688,485 @@ var MIDDLE_FINGER_DATA = {
         '妻には口が裂けても言えません、義母さんを孕ませてしまったなんて…。-1泊2日の温泉旅行で、我を忘れて中出ししまくった僕。- （BOD）',
       releaseDate: '2026-09-08',
       actress: '一花',
+    },
+  ],
+  '2026-10': [
+    {
+      id: 'SNOS-384',
+      javdbId: 'RkPrn4',
+      originalTitle:
+        '最強ヒロインと24時間パイズリ・手コキ・本番で射精（イカ）され続ける…全てアドリブ‘素’の瀬戸環奈 合計10射精【密着24時間映像】 生写真3枚セット',
+      releaseDate: '2026-10-14',
+      actress: '瀬戸環奈',
+    },
+    {
+      id: 'IPZZ-961',
+      javdbId: 'kKr17e',
+      originalTitle: '【FANZA限定】国宝顔フェティシズム 楓カレンの美貌に感動しながらシコりたいー。 生写真3枚セット',
+      releaseDate: '2026-10-07',
+      actress: '楓カレン',
+    },
+    {
+      id: 'START-649',
+      javdbId: 'qAZBWN',
+      originalTitle: 'ソープ嬢探偵 風祭時姫の推理ノート 主演 神木麗',
+      releaseDate: '2026-11-04',
+      actress: '神木丽',
+    },
+    {
+      id: 'MIDA-807',
+      javdbId: 'KkpbMP',
+      originalTitle: '解禁 八木奈々 10年に1人のスター 生まれて初めての中出し性交 （BOD）',
+      releaseDate: '2026-10-06',
+      actress: '八木奈奈',
+    },
+    {
+      id: 'SNOS-392',
+      javdbId: 'mOPqwy',
+      originalTitle:
+        '【FANZA限定】同窓会から始まった裏切りNTR 最低クズ元彼の絶倫ピストンに10年ぶりに滅茶苦茶狂わされ人生で一番乱れ堕ちた最低な私。 金松季歩 生写真3枚セット',
+      releaseDate: '2026-10-14',
+      actress: '金松季步',
+    },
+    {
+      id: 'IPZZ-937',
+      javdbId: 'Mb0JkJ',
+      originalTitle:
+        '自宅の前で酔い潰れていたギャルを介抱したら恩返しの絶対中出し騎乗位がエロ気持ち良すぎて横転 合計12発 イってもイっても許されない暴走ギャルに朝までヤラれまくり 桜空もも （BOD）',
+      releaseDate: '2026-10-06',
+      actress: '樱空桃',
+    },
+    {
+      id: 'DSOD-109',
+      javdbId: 'ZNPnNm',
+      originalTitle: '人妻ギャルの授業参観日の誘惑。「お前の母ちゃん、エロすぎじゃね？」 桃園怜奈',
+      releaseDate: '2026-10-13',
+      actress: '桃园怜奈',
+    },
+    {
+      id: 'CJOD-536',
+      javdbId: 'xA3yEO',
+      originalTitle:
+        'ハメ撮り温泉 淫らな中出し旅行。愛液濡れる密着イチャイチャ超吸引ひょっとこバキューム肉尻揺れるすんごい腰振りごっくん＆中出しで搾り取る濃密ヤリまくりな一泊二日 逢沢みゆ',
+      releaseDate: '2026-09-22',
+      actress: '逢沢みゆ',
+    },
+    {
+      id: 'EBWH-374',
+      javdbId: 'xAPwrn',
+      originalTitle:
+        '過疎化する村で…この人妻にタネを撒く人緊急募集！ 年齢不問 パイズリ支給・体位自由 シフト（ハメる時間）も相談OK ご連絡お待ちしております 生写真3枚セット',
+      releaseDate: '2026-10-21',
+      actress: '柏木ふみか',
+    },
+    {
+      id: 'DVMM-455',
+      javdbId: 'nK5A7Y',
+      originalTitle: 'Iカップ爆乳×デカ尻×バキューム痴女 どすけべ乳輪肉食家庭教師がじゅぼじゅぼノーハンドフェラ授業 宍戸里帆',
+      releaseDate: '2026-10-20',
+      actress: '宍戸里帆',
+    },
+    {
+      id: 'SNOS-376',
+      javdbId: 'Ww4M27',
+      originalTitle:
+        '真面目な経理部の田野さんとまさかのデリヘルで遭遇！しかも脱がしたら乳デケェ！「ヒヒwwこれをネタにいっぱいパイズリしてやるぅ」 田野憂 生写真3枚セット',
+      releaseDate: '2026-10-14',
+      actress: '田野忧',
+    },
+    {
+      id: 'MIDA-849',
+      javdbId: 'de9Kgg',
+      originalTitle:
+        '【FANZA限定】【夜明けまで射精イジメ】終電まで残業した黒パンスト女上司達の長～い美脚で怒り足コキされ何度もストレス発散中出しさせられるボク 川口桜 森日向子 生写真セット',
+      releaseDate: '2026-10-21',
+      actress: '川口樱、森日向子',
+    },
+    {
+      id: 'DSOD-096',
+      javdbId: 'r3vPNA',
+      originalTitle: '出会って5秒で即まんぐり返し 白峰ミウ',
+      releaseDate: '2026-10-27',
+      actress: '白峰ミウ',
+    },
+    {
+      id: 'SNOS-449',
+      javdbId: '96rqv6',
+      originalTitle: '母の幸せを守るため今日も私は義父に舐め犯●れる 河北彩花 （ブルーレイディスク）',
+      releaseDate: '2026-10-27',
+      actress: '河北彩花',
+    },
+    {
+      id: 'IPZZ-983',
+      javdbId: 'ZNzR5q',
+      originalTitle:
+        '【FANZA限定】「これだけ貢いだのに付き合うどころかSEXすらさせてくれねぇのかよ！」 逆上した太客に生姦レ×プされ朝まで中出しされ続けたラウンジ嬢 瀬緒凛 生写真3枚セット',
+      releaseDate: '2026-10-07',
+      actress: '瀬緒凛',
+    },
+    {
+      id: 'CJOD-539',
+      javdbId: '96rqyX',
+      originalTitle: '【長回し】【オナニー特化】エグい程下品なアングルでハメまくる波多野結衣のド痴女中出しSEX 波多野結衣',
+      releaseDate: '2026-10-27',
+      actress: '波多野結衣',
+    },
+    {
+      id: 'SNOS-338',
+      javdbId: 'J0MwO8',
+      originalTitle: '新人NO.1STYLE 国宝級清純フェイスに最強ボディとんでもない原石が遂に、脱ぐ 蒼井すずAVデビュー 生写真3枚セット',
+      releaseDate: '2026-10-14',
+      actress: '蒼井すず',
+    },
+    {
+      id: 'MIDA-823',
+      javdbId: 'yx3y4d',
+      originalTitle:
+        '【FANZA限定】「コスるだけなら浮気にならないっしょ」 彼女の妹の小悪魔素股にコスり堕ち！ 結局濡れ過ぎおま●こにヌルっとナマ挿入が気持ち良すぎて暴走ピストン24発寝取られ中出し 宮下玲奈 生写真2枚セット',
+      releaseDate: '2026-10-21',
+      actress: '宫下玲奈',
+    },
+    {
+      id: 'DSOD-115',
+      javdbId: 'bKGgpv',
+      originalTitle:
+        '単身赴任の婚約者と電話を繋いだまま中出し絶頂。「あれ、なんかしてる？」と疑われながら、声を殺して突かれ続ける絶え間ない裏切りピストン 宮西ひかる',
+      releaseDate: '2026-10-27',
+      actress: '宮西ひかる',
+    },
+    {
+      id: 'SNOS-430',
+      javdbId: 'e8YBvr',
+      originalTitle: '素人感謝祭！木村愛心ガチファン10名とおっぱい祭り【パイズリゲーム！乱交パーティー！お宅デリバリーSEX！】モリモリ贅沢2DAYS',
+      releaseDate: '2026-10-27',
+      actress: '木村爱心',
+    },
+    {
+      id: 'MIDA-804',
+      javdbId: 'nK7kBY',
+      originalTitle: 'M性感で会った女王様はまさかの地味メガネ爆乳社員！会社でも続くJカップ痴女プレイでドM射精させられる…！ 百田光稀 （BOD）',
+      releaseDate: '2026-10-06',
+      actress: '百田光希',
+    },
+    {
+      id: 'IPZZ-942',
+      javdbId: 'r308mN',
+      originalTitle: '艶やか美神 三澄寧々 覚醒大乱交ノーカットSP 総勢21名18発オーバーの大ザーメン祭り！ 三澄寧々 （BOD）',
+      releaseDate: '2026-10-13',
+      actress: '三澄宁宁',
+    },
+    {
+      id: 'START-647',
+      javdbId: 'mOxnzv',
+      originalTitle: 'SODSTAR卒業 スレンダーボディが飛び跳ね仰け反る限界突破の大絶頂 そして…ぶっかけ＆中出し10連発 一宮るい',
+      releaseDate: '2026-11-04',
+      actress: '一宫留衣',
+    },
+    {
+      id: 'MIDA-822',
+      javdbId: 'GZ8mn7',
+      originalTitle: '大嫌いな粘着社長の媚薬キメセクで…淫汁まみれ中出し奉仕させられた爆乳高潔秘書 篠真有 （BOD）',
+      releaseDate: '2026-10-20',
+      actress: '筱真有',
+    },
+    {
+      id: 'SNOS-380',
+      javdbId: '96GB0p',
+      originalTitle:
+        '【FANZA限定】地味OLが中年キモ上司にバレた隠れエロボディ…出張先で無理やり相部屋宿泊、エグいセクハラでまさかの淫乱覚醒！絶頂潮で濡れまくりの夜。 雛形みくる 生写真3枚セット',
+      releaseDate: '2026-10-14',
+      actress: '雛形みくる',
+    },
+    {
+      id: 'PPPE-449',
+      javdbId: 'yx3ydZ',
+      originalTitle: '彼女のお姉さんは巨乳と中出しOKで僕を誘惑 彩月七緒',
+      releaseDate: '2026-10-20',
+      actress: '彩月七绪',
+    },
+    {
+      id: 'CAWB-040',
+      javdbId: '1AKGzn',
+      originalTitle:
+        '「この女、マジでだらしなくてイライラする」部屋汚く服装だらしなく働いていない でかぱいニート女子なので、レ×プして汚してメチャクチャにしても国としては問題ありません。 彩月七緒',
+      releaseDate: '2026-10-06',
+      actress: '彩月七绪',
+    },
+    {
+      id: 'DSOD-099',
+      javdbId: 'MbBwbv',
+      originalTitle:
+        '地味そばかす丸眼鏡巨乳の幼なじみに「私にエッチなこと教えてくれる？」と囁かれ、理性をぶっ壊されて何度も中出しする極限チンイラ痴女POV。 彩月七緒',
+      releaseDate: '2026-10-13',
+      actress: '彩月七绪',
+    },
+    {
+      id: 'SNOS-331',
+      javdbId: 'DRQYJK',
+      originalTitle: '特大号新人 希望みう 104cm Iのかたまり 殻を破って、初絶頂を知る。',
+      releaseDate: '2026-10-27',
+      actress: '希望みう',
+    },
+    {
+      id: 'MIRD-287',
+      javdbId: 'z4ZnmJ',
+      originalTitle: '担任教師の僕は生徒の誘惑に負けて放課後ラブホで何度も、何度も、セックスしてしまった… 小野六花 三田真鈴 生写真3枚セット',
+      releaseDate: '2026-10-07',
+      actress: '小野六花、三田真铃',
+    },
+    {
+      id: 'JUR-856',
+      javdbId: '96GgDX',
+      originalTitle: '昔私の事が好きだった粗チンの幼馴染が、性欲旺盛な巨チン男に進化していたので、何度も生ハメSEXに溺れてしまった…。 めぐり （BOD）',
+      releaseDate: '2026-10-13',
+      actress: '藤浦惠',
+    },
+    {
+      id: 'ACHJ-094',
+      javdbId: 'kKAy5m',
+      originalTitle: '「男は一切動くな。」腰振り痴女が全てを支配する、究極の騎乗位 （BOD）',
+      releaseDate: '2026-10-27',
+      actress: '愛弓りょう',
+    },
+    {
+      id: 'SNOS-435',
+      javdbId: 'nK8P79',
+      originalTitle: '遅刻ギリギリでデカ乳揺らし駆け込み乗車してくるスキだらけ防御力ゼロの爆乳OL 痴●するにはもってこい。 みなみ羽琉 （BOD）',
+      releaseDate: '2026-10-27',
+      actress: 'みなみ羽琉',
+    },
+    {
+      id: 'MIDA-818',
+      javdbId: 'NQpd6N',
+      originalTitle: 'MOODYZ電撃移籍×解禁 102cmJカップ生まれて初めての中出し性交 渡部ほの （BOD）',
+      releaseDate: '2026-10-20',
+      actress: '渡部ほの',
+    },
+    {
+      id: 'EBWH-377',
+      javdbId: 'QNkyRJ',
+      originalTitle: '地域（村）おこし協力隊 優しくて断れない新卒女子 高齢者たちに受胎され…濃厚こってり計20P乱交 東峯日奈子',
+      releaseDate: '2026-10-20',
+      actress: '东峰日奈子',
+    },
+    {
+      id: 'SNOS-378',
+      javdbId: 'e8vJrr',
+      originalTitle:
+        '大晦日、タレントと寮長2人きりの学生寮 純白Icupに欲情し解雇覚悟で手を出してしまった中年チ●ポに寂しさ埋めたいグラドルマ●コが感じまくる芸能人背徳性交 紫堂るい',
+      releaseDate: '2026-10-13',
+      actress: '紫堂留衣',
+    },
+    {
+      id: 'MNGS-068',
+      javdbId: 'deqOv8',
+      originalTitle: '超高級中出し専門ソープ 七瀬アリス （BOD）',
+      releaseDate: '2026-10-06',
+      actress: '七瀬アリス',
+    },
+  ],
+  '2026-11': [
+    {
+      id: 'SONE-991',
+      javdbId: '6dRezE',
+      originalTitle:
+        '最強ヒロインが彼女になって毎日ヌイてくれるイチャラブ半同棲 瀬戸環奈 （ブルーレイディスク） 生写真3枚付き',
+      releaseDate: '2025-12-10',
+      actress: '瀬戸環奈',
+    },
+    {
+      id: 'MIDA-439',
+      javdbId: '4DA4Ab',
+      originalTitle: '伝説・直球AV女優新ありな最後の引退作！！',
+      releaseDate: '2025-12-16',
+      actress: '新有菜',
+    },
+    {
+      id: 'MIDA-473',
+      javdbId: 'qAxqn9',
+      originalTitle: '永遠にキミだけのありな LAST・新ありなAV引退特別版220分スペシャル！！',
+      releaseDate: '2025-12-16',
+    },
+    {
+      id: 'MIDA-490',
+      javdbId: 'e8qDEd',
+      originalTitle: '再見 新ありな',
+      releaseDate: '2025-12-16',
+    },
+    {
+      id: 'MDVR-374',
+      javdbId: 'a8epx4',
+      originalTitle:
+        '【VR】9年間、ありなに寄り添ってくれてありがとう これから別々の道を歩むことになったけど最後にもう一度だけ、アナタとセックスがしたい 新ありな',
+      releaseDate: '2025-12-03',
+    },
+    {
+      id: 'MKMP-690',
+      javdbId: 'YwmqB8',
+      originalTitle:
+        '【FANZA限定】全裸通学の村 平然と学生生活を謳歌する一人の女子生徒を丸裸にするべく、記者として僕は密着した。 乙アリス 生写真付き',
+      releaseDate: '2025-12-10',
+      actress: '乙アリス',
+    },
+    {
+      id: 'MIKR-055',
+      javdbId: 'Kkq4p0',
+      originalTitle:
+        'Re:vival 復活 きれいなお姉さんは好きですか？専属 佐々木あきAV Come back！ MOODYZ創立25周年記念',
+      releaseDate: '2025-12-02',
+      actress: '佐々木あき',
+    },
+    {
+      id: 'IPZZ-719',
+      javdbId: 'ZNvqm8',
+      originalTitle:
+        'DIGITAL CHANNEL DC142 桜空もも初ぶっかけ解禁 アイポケ伝説のシリーズ8年ぶり復活！ （ブルーレイディスク） 生写真3枚付き',
+      releaseDate: '2025-12-10',
+      actress: '桜空もも',
+    },
+    {
+      id: 'FPRE-212',
+      javdbId: '2m0rqy',
+      originalTitle:
+        'ある日突然僕が住んでるボロ家に転がり込んできた 露出過剰なボディコン姉妹が童貞チ○ポを奪い合う爆乳密着抜きまくりセックス 生写真セット',
+      releaseDate: '2025-12-17',
+      actress: '桃園怜奈,宍戸里帆',
+    },
+    {
+      id: 'MIDA-387',
+      javdbId: 'e8qKNb',
+      originalTitle:
+        '「穿いてください、石川さん…」屋内露出ノーパン健康法で無自覚誘惑してくる衛生委員長と健全淫交に溺れ何度もハメて元気になり過ぎた 石川澪',
+      releaseDate: '2025-12-02',
+      actress: '石川澪',
+    },
+    {
+      id: 'START-473',
+      javdbId: 'DRKwDJ',
+      originalTitle: '催罠光線で支配された人気レースクイーン 神木麗',
+      releaseDate: '2026-01-07',
+      actress: '神木麗',
+    },
+    {
+      id: 'URE-129',
+      javdbId: 'ZNv9RJ',
+      originalTitle:
+        '累計15万DL越え！！ 原作:ミツミツにく レべチなスワッピング 妊活に悩む平凡な夫婦の日常を狂わせる過激で淫らな夫婦交姦！！',
+      releaseDate: '2025-12-23',
+      actress: '逢见リカ,椿りか',
+    },
+    {
+      id: 'DASS-777',
+      javdbId: 'P9GMk0',
+      originalTitle: '純正肛門中毒の女 全力欲張りSP 北野未奈',
+      releaseDate: '2025-12-09',
+      actress: '北野未奈',
+    },
+    {
+      id: 'IPZZ-727',
+      javdbId: 'GZwdb7',
+      originalTitle:
+        '【FANZA限定】生意気だし絶対’ナメ’られてるけどメスガキ教え子のディープスロートフェラに今日もフル勃起で屈してしまう… 佐々木さき 生写真3枚付き',
+      releaseDate: '2025-12-10',
+      actress: '佐々木さき',
+    },
+    {
+      id: 'SNOS-008',
+      javdbId: 'a8eBd3',
+      originalTitle:
+        '目を覚ますと下着姿のグラドルとホテルで二人きり…慌てる僕を横目に誘惑してくる芸能人一体酔っている間に何があった！？ 紫堂るい （ブルーレイディスク） 生写真3枚付き',
+      releaseDate: '2025-12-10',
+      actress: '紫堂るい',
+    },
+    {
+      id: 'FPRE-210',
+      javdbId: 'xA4vME',
+      originalTitle:
+        '【FANZA限定】今にも崩れそうなボロ屋なのに外国人旅行者の予約が1年先までいっぱい！ 一晩に10発以上射精するまで帰国できない 黒人のデカマラが大好きな女将がいる民宿 姫咲はな 生写真付き',
+      releaseDate: '2025-12-03',
+      actress: '姫咲はな',
+    },
+    {
+      id: 'MIDA-446',
+      javdbId: 'NQg7PZ',
+      originalTitle:
+        '【FANZA限定】親が不在の3日間、ボーイッシュで男友達みたいな幼馴染が僕専用のメイドになった。中出ししまくり子作り同棲生活 石原希望 生写真2枚セット',
+      releaseDate: '2025-12-17',
+      actress: '石原希望',
+    },
+    {
+      id: 'MIRD-270',
+      javdbId: '0ep2d3',
+      originalTitle:
+        'MOODYZ初専属超ハーレム MOODYZ ONLY ONE STARS みんな好きだ。 【MOODYZ創立25周年記念作品】 （ブルーレイディスク） 生写真2枚セット',
+      releaseDate: '2025-12-17',
+    },
+    {
+      id: 'SNOS-033',
+      javdbId: 'P9GY70',
+      originalTitle:
+        '未歩なな引退作 ガチファン感謝祭「私と勝負して勝ったらヤらせてあ・げ・る」引退だから本気でファンと向き合った泥と涙と体液まみれのSEX運動会 （ブルーレイディスク） 生写真3枚セット',
+      releaseDate: '2025-12-24',
+      actress: '未歩なな',
+    },
+    {
+      id: 'IPZZ-740',
+      javdbId: 'Ywmqv8',
+      originalTitle:
+        '10年ぶりに再会した幼馴染は今や国民的アイドルなのに童貞の僕を小悪魔パンチラ誘惑！？ 彼女の掌の上で転がされ続け2日間で10発も搾りとられました… 山田鈴奈 （ブルーレイディスク） 生写真3枚付き',
+      releaseDate: '2025-12-10',
+      actress: '山田铃奈',
+    },
+    {
+      id: 'START-478',
+      javdbId: 'BzV3gO',
+      originalTitle: '【4K60p】星乃莉子 全裸わ〇せつ十種競技',
+      releaseDate: '2026-01-21',
+      actress: '星乃莉子',
+    },
+    {
+      id: 'MIDA-410',
+      javdbId: 'Kkq42M',
+      originalTitle:
+        '【FANZA限定】メスガキ妹を3日間…俺（兄）専用メイドにして理解らせる。 松本いちか 生写真2枚付き',
+      releaseDate: '2025-12-03',
+      actress: '松本いちか',
+    },
+    {
+      id: 'IPZZ-751',
+      javdbId: '1AMyzJ',
+      originalTitle:
+        '同窓会の夜、酔った勢いで懐かしの母校へ 俺のことをずっと好きだった2人の幼馴染と 一夜限りの奪い合い背徳不倫 西宮ゆめ miru （ブルーレイディスク） 生写真3枚付き',
+      releaseDate: '2025-12-10',
+      actress: '西宮ゆめ,坂道みる',
+    },
+    {
+      id: 'ABF-293',
+      javdbId: 'J0d69x',
+      originalTitle: '男だらけの引越し業者に鈴村あいり、置いてきた。【限定特典映像30分付き】',
+      releaseDate: '2025-12-04',
+      actress: '铃村あいり',
+    },
+    {
+      id: 'HMN-746',
+      javdbId: '3nkJwD',
+      originalTitle:
+        '【FANZA限定】引退 サヨナラ痴女の天才 最後の美谷朱音をその目に焼き付けろ！！ （ブルーレイディスク） 生写真2枚セット',
+      releaseDate: '2025-12-24',
+      actress: '美谷朱音',
+    },
+    {
+      id: 'DASS-770',
+      javdbId: '7y2K7d',
+      originalTitle: 'これは引退じゃない。美谷朱音の『卒業』',
+      releaseDate: '2025-12-09',
+    },
+    {
+      id: 'MIUM-423',
+      javdbId: 'QnBk8',
+      originalTitle:
+        'イキ方がエロ(すご)過ぎる美人ダンサー！！！韓国にハマり過ぎて将来の夢が大真面目に〝韓流アイドル〟というダンス歴18年の経歴が謎過ぎる美女！！！普段の顔を全く見せないミステリアスな彼女の、18年間ダンスで鍛え抜いたエロ過ぎるグラインド騎乗位＆度肝を抜く程のイキ潮大洪水はガチで絶対必見の撮れ高だった！！！：夜の巷を徘徊する〝激レア素人〟！！ 17',
+      releaseDate: '2019-04-04',
     },
   ],
 };
@@ -17219,6 +17820,63 @@ async function loadMaker(params) {
   }
 }
 
+/** 可视化分类 key → 中文名（/v1/tags 的分组 category 可能是任一形式） */
+var CATEGORY_TAG_LABELS = {
+  subject: "主题",
+  role: "角色",
+  cloth: "服装",
+  body: "体型",
+  behavior: "行为",
+  play_method: "玩法",
+  category: "类别",
+  duration: "时长",
+};
+var CATEGORY_AGGREGATE_TAGS = 6; // 无标签时聚合的标签数
+var CATEGORY_AGGREGATE_PAGE_SIZE = 24;
+
+/** 可视化分类只选了分类、未选标签：取该分类前几个标签各拉一页作品，合并洗牌成聚合流（匿名接口） */
+async function loadCategoryAggregated(category, params) {
+  var label = CATEGORY_TAG_LABELS[category] || category;
+  var page = Number((params && params.page) || 1) || 1;
+  var tagData = await apiGet(
+    "/v1/tags",
+    { type: normalizeLatestFilter((params && params.filter_by) || "all") },
+    params
+  );
+  var groups = (tagData && tagData.tags) || [];
+  var ids = [];
+  groups.forEach(function (group) {
+    var kind = String((group && group.category) || "").trim();
+    if (kind !== category && kind.toLowerCase() !== category && kind !== label) return;
+    (group.tags || []).forEach(function (tag) {
+      if (!tag || tag.id == null || tag.id === "") return;
+      ids.push(String(tag.id));
+    });
+  });
+  ids = ids.slice(0, CATEGORY_AGGREGATE_TAGS);
+  if (!ids.length) {
+    return [{ id: "tip", type: "text", title: "「" + label + "」分类暂无可聚合的标签" }];
+  }
+  var results = await Promise.all(
+    ids.map(function (id) {
+      return fetchCategoryMovies(buildCategoryFilter("tags", id, false), Object.assign({}, params, { page: 1 })).catch(
+        function () {
+          return [];
+        }
+      );
+    })
+  );
+  var merged = [];
+  results.forEach(function (list) {
+    merged = merged.concat(list || []);
+  });
+  merged = dedupeMoviesByKey(merged);
+  if (!merged.length) throw new Error("未找到相关影片");
+  var rand = seededRandom("javdb-category:" + category + ":" + page);
+  var pageRows = paginateArray(shuffleSeeded(merged, rand), page, CATEGORY_AGGREGATE_PAGE_SIZE);
+  return pageRows.length ? enrichListMovies(pageRows, params) : [];
+}
+
 /** 分类标签（可视化：主题/角色/服装…） */
 async function loadCategory(params) {
   try {
@@ -17226,7 +17884,8 @@ async function loadCategory(params) {
     var category = String((params && params.category) || "subject").trim() || "subject";
     var tag = String((params && params["tag_" + category]) || "").trim();
     if (!tag) {
-      return [{ id: "tip", type: "text", title: "请选择分类和标签" }];
+      // 未指定标签：按分类聚合（映夜首页「行为」等只选分类的卡片）
+      return await loadCategoryAggregated(category, params);
     }
     var page = Number((params && params.page) || 1) || 1;
     // 分类标签走搜索接口（需登录）：走账号通道
