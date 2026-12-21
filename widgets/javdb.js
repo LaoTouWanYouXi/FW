@@ -1310,7 +1310,7 @@ function firstEnumValue(options) {
 WidgetMetadata = {
   id: "forward.javdb",
   title: "JavDB",
-  version: "5.2.7",
+  version: "5.2.8",
   requiredVersion: "0.1.0",
   description: "JavDB：榜单/厂牌/分类浏览；随心推荐（随机聚合最近更新）；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级；网页登录验证码回填",
   author: "老头",
@@ -1590,6 +1590,38 @@ WidgetMetadata = {
             {
               "title": "松本あすか",
               "value": "RdgrR"
+            },
+            {
+              "title": "夏目琴理",
+              "value": "zKg76"
+            },
+            {
+              "title": "小鳥遊なぎ",
+              "value": "Ynkne"
+            },
+            {
+              "title": "雪野緋七",
+              "value": "rm9Nr"
+            },
+            {
+              "title": "美咲柚葉",
+              "value": "659XZ"
+            },
+            {
+              "title": "菜々野なの",
+              "value": "akbXX"
+            },
+            {
+              "title": "天宮まりん",
+              "value": "Mmdm1"
+            },
+            {
+              "title": "星野クリスティーナ",
+              "value": "k4z4z"
+            },
+            {
+              "title": "生田澪",
+              "value": "g0b27"
             }
           ]
         },
@@ -2159,6 +2191,38 @@ WidgetMetadata = {
             {
               "title": "三上悠亚",
               "value": "Av2e"
+            },
+            {
+              "title": "夏目琴理",
+              "value": "zKg76"
+            },
+            {
+              "title": "小鳥遊なぎ",
+              "value": "Ynkne"
+            },
+            {
+              "title": "雪野緋七",
+              "value": "rm9Nr"
+            },
+            {
+              "title": "美咲柚葉",
+              "value": "659XZ"
+            },
+            {
+              "title": "菜々野なの",
+              "value": "akbXX"
+            },
+            {
+              "title": "天宮まりん",
+              "value": "Mmdm1"
+            },
+            {
+              "title": "星野クリスティーナ",
+              "value": "k4z4z"
+            },
+            {
+              "title": "生田澪",
+              "value": "g0b27"
             }
           ]
         },
@@ -5664,7 +5728,7 @@ async function loginWithPassword(params) {
  */
 async function checkLoginStatus(params) {
   params = await ensureGlobalParams(params || {});
-  var VERSION_TAG = "模块版本 5.2.7";
+  var VERSION_TAG = "模块版本 5.2.8";
   var token = String(
     (await resolveGlobalParamAsync("apiToken", params, LOGIN_TOKEN_ALIASES)) || ""
   ).trim();
@@ -6057,6 +6121,43 @@ function buildListDescription(movie) {
   if ((movie.magnets_count || 0) > 0) parts.push("磁链×" + movie.magnets_count);
   if (movie.has_preview_video) parts.push("预告");
   return parts.join(" | ");
+}
+
+/** 入口卡片名称解析：映夜系模板从列表条目 description 前缀「厂牌: X｜」「女优: X｜」「分类: X｜」提取显示名 */
+function kindEnumLabelMap(moduleId, paramName) {
+  var map = {};
+  try {
+    var modules = (typeof WidgetMetadata !== "undefined" && WidgetMetadata && WidgetMetadata.modules) || [];
+    for (var i = 0; i < modules.length; i++) {
+      var mod = modules[i];
+      if (!mod || mod.id !== moduleId || !Array.isArray(mod.params)) continue;
+      for (var j = 0; j < mod.params.length; j++) {
+        var p = mod.params[j];
+        if (!p || p.name !== paramName || !Array.isArray(p.enumOptions)) continue;
+        p.enumOptions.forEach(function (o) {
+          if (o && o.value != null && o.title) map[String(o.value)] = String(o.title);
+        });
+      }
+    }
+  } catch (error) { /* 元数据缺失时静默跳过 */ }
+  return map;
+}
+
+function enumLabelOf(moduleId, paramName, value) {
+  return kindEnumLabelMap(moduleId, paramName)[String(value)] || "";
+}
+
+/** 给列表条目 description 追加「种类: 名称｜」前缀（幂等；text 提示行跳过） */
+function prependKindDescription(rows, kind, label) {
+  var name = String(label || "").trim();
+  if (!name) return rows;
+  return (rows || []).map(function (row) {
+    if (!row || row.type === "text") return row;
+    var base = row.description ? String(row.description) : "";
+    if (base.indexOf(kind + ": ") === 0 || base.indexOf(kind + "：") === 0) return row;
+    row.description = kind + ": " + name + "｜" + base;
+    return row;
+  });
 }
 
 /** 接口的磁力筛选偶尔会混入无磁力影片，按列表磁力标记再过滤一次。 */
@@ -17791,6 +17892,7 @@ async function loadMaker(params) {
     // 厂牌筛选列表为公开接口：匿名浏览
     params = await ensureGlobalParams(params || {});
     var makerId = String((params && params.maker) || "7R").trim() || "7R";
+    var makerLabel = enumLabelOf("loadMaker", "maker", makerId);
     var sortRaw = String((params && params.sort_by) || "release_desc").trim() || "release_desc";
     var filterBy = "0:m:" + makerId;
     if (sortRaw === "magnets") {
@@ -17813,7 +17915,7 @@ async function loadMaker(params) {
       // 匿名优先（减少账号请求量防封控）；若匿名被拒且本地有 Token，apiGet 会自动转 Token 通道兜底
       { auth: false }
     );
-    return enrichListMovies((data && data.movies) || [], params);
+    return prependKindDescription(enrichListMovies((data && data.movies) || [], params), "厂牌", makerLabel);
   } catch (error) {
     console.error("[javdb] 厂牌浏览失败:", (error && error.message) || error);
     throw error;
@@ -17874,7 +17976,7 @@ async function loadCategoryAggregated(category, params) {
   if (!merged.length) throw new Error("未找到相关影片");
   var rand = seededRandom("javdb-category:" + category + ":" + page);
   var pageRows = paginateArray(shuffleSeeded(merged, rand), page, CATEGORY_AGGREGATE_PAGE_SIZE);
-  return pageRows.length ? enrichListMovies(pageRows, params) : [];
+  return pageRows.length ? prependKindDescription(enrichListMovies(pageRows, params), "分类", label) : [];
 }
 
 /** 分类标签（可视化：主题/角色/服装…） */
@@ -17903,7 +18005,7 @@ async function loadCategory(params) {
     );
     var movies = (data && data.movies) || [];
     if (!movies.length) throw new Error("未找到相关影片");
-    return enrichListMovies(movies, params);
+    return prependKindDescription(enrichListMovies(movies, params), "分类", tag);
   } catch (error) {
     console.error("[javdb] 分类浏览失败:", (error && error.message) || error);
     throw error;
@@ -17916,8 +18018,9 @@ async function loadNewActors(params) {
     // 女优筛选列表为公开接口：匿名浏览
     params = await ensureGlobalParams(params || {});
     var actressId = String((params && params.actress) || "W1Egq").trim() || "W1Egq";
+    var actressLabel = enumLabelOf("newActorsRanking", "actress", actressId) || enumLabelOf("javdbActressRanking", "actress", actressId);
     var movies = await fetchActressTagMovies(params, actressId);
-    return enrichListMovies(movies, params);
+    return prependKindDescription(enrichListMovies(movies, params), "女优", actressLabel);
   } catch (error) {
     console.error("[javdb] 热门新人榜失败:", (error && error.message) || error);
     throw error;
@@ -17933,8 +18036,9 @@ async function loadActorsRanking(params) {
     // 女优筛选列表为公开接口：匿名浏览
     params = await ensureGlobalParams(params || {});
     var actressId = String((params && params.actress) || "BzpA").trim() || "BzpA";
+    var actressLabel = enumLabelOf("javdbActressRanking", "actress", actressId) || enumLabelOf("newActorsRanking", "actress", actressId);
     var movies = await fetchActressTagMovies(params, actressId);
-    return enrichListMovies(movies, params);
+    return prependKindDescription(enrichListMovies(movies, params), "女优", actressLabel);
   } catch (error) {
     console.error("[javdb] JAVDB女优榜单失败:", (error && error.message) || error);
     throw error;
