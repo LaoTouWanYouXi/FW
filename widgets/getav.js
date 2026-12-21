@@ -7,8 +7,8 @@
 var WidgetMetadata = {
   id: 'com.laotou.getav',
   title: 'GetAV 影片库',
-  version: '1.4.1',
-  requiredVersion: '0.0.7',
+  version: '1.5.0',
+  requiredVersion: '1.5.0',
   description: 'GetAV(getav.co) 影片库：热门/最新/无码/字幕/4K/搜索；演员/题材/片商/系列/番号/导演为枚举选择直出作品列表；磁力转存光鸭云盘（token 与 javdb 共用缓存）',
   author: '老头',
   site: 'https://getav.co',
@@ -179,6 +179,199 @@ async function fetchPage(url) {
   return String(html);
 }
 
+// ---------- DMM / MGStage 高清封面（移植自 javdb: direct-dmm 策略） ----------
+// 已确认片商的番号直接拼接 DMM 高清 JPG（站点 AVIF 缩略图在部分端上渲染失败/不清晰），
+// 白名单外的番号回退站点封面，不为未知番号猜测不存在的图片。
+
+var DMM_CONTENT_PREFIX_MAP = {
+  WSA: '2', FSDSS: '1', FCDSS: '1', FNS: '1', FTHTD: '1', FALENO: '1', FGAN: '1', FSNF: '1',
+  FLAV: '1', DLDSS: '1', NAAC: 'h_706', NHDTC: '1', KUSE: '1', MBDD: '301', SDNM: '1',
+  STARS: '1', STAR: '1', START: '1', SODS: '1', REBD: 'h_346', REBDB: 'h_346', GSHRB: 'h_346',
+  MOGI: '1', FTAV: '1', HAWA: '1', DFDM: '2', DFE: '2', ECB: '2', SMRA: '2', VDD: '24',
+  NLD: '24', DOKS: '36', PS: 'h_113', JUKF: 'h_227', AMBI: 'h_237', NACT: 'h_237',
+  ZRK: 'h_1293', CNSTV: 'h_1472', EROFV: 'h_1472', HMDNV: 'h_1472', INSTV: 'h_1472',
+  STSK: 'h_1605', HNBR: 'h_1664', HRSM: 'h_1745', ERKR: 'h_1838'
+};
+var DMM_CONTENT_ID_OVERRIDES = { 'MKMP-362': '84mkmp00362' };
+var DMM_DIRECT_PREFIXES = {
+  SNIS: 1, SNOS: 1, SONE: 1, SSIS: 1, SSNI: 1, STARS: 1, START: 1, SODS: 1,
+  FSDSS: 1, FCDSS: 1, FNS: 1, FTHTD: 1, FSNF: 1, NHDTC: 1, KUSE: 1, MOGI: 1,
+  FTAV: 1, WSA: 1, MIDV: 1, MIDA: 1, MIDE: 1, MIDD: 1, MIFD: 1, MIKR: 1,
+  DASS: 1, HIKA: 1, MKMP: 1, MADM: 1, IPZZ: 1, IDPC: 1, DLDSS: 1, IPZ: 1,
+  IPX: 1, NGOD: 1, SDNM: 1, AVSA: 1, MNGS: 1, WAAA: 1, OFES: 1, OFJE: 1,
+  OAE: 1, SIVR: 1, HSODA: 1, JUFE: 1, MUKA: 1, MIMK: 1, HMN: 1, ROYD: 1,
+  SDHS: 1, JUR: 1, CAWD: 1, CAWB: 1, REBD: 1, ADN: 1, ATID: 1, JUL: 1,
+  JUMS: 1, JUQ: 1, LULU: 1, MEYD: 1, MIAA: 1, MIAB: 1, MIRD: 1, PRED: 1,
+  PRWF: 1, URE: 1, YUJ: 1, CJOD: 1, EBWH: 1, JYMA: 1, MDHR: 1, DVAJ: 1,
+  ACHJ: 1, MFYD: 1, MBYD: 1, PFES: 1, MDYD: 1, NPJS: 1, ROE: 1, XVSR: 1,
+  MVSD: 1, DVMM: 1, FPRE: 1, HAWA: 1, SAME: 1, FWAY: 1, DFDM: 1, DFE: 1,
+  ECB: 1, SMRA: 1, VDD: 1, NLD: 1, DOKS: 1, UMD: 1, PS: 1, JUKF: 1,
+  AMBI: 1, NACT: 1, ZRK: 1, CNSTV: 1, EROFV: 1, HMDNV: 1, INSTV: 1, STSK: 1,
+  HNBR: 1, HRSM: 1, ERKR: 1, MIZD: 1, PPPE: 1, AJVR: 1, BLOR: 1, BONY: 1,
+  DEAB: 1, DSOD: 1, DSS: 1, EYAN: 1, CEMD: 1, DNJR: 1, MDBK: 1, MVG: 1,
+  NSFS: 1, FJIN: 1, GQHB: 1, HJMO: 1, HNDB: 1, HNDS: 1, HNVR: 1, HOIZ: 1,
+  HUBLK: 1, HUNTB: 1, HUNTC: 1, IDBD: 1, IPVR: 1, JUVR: 1, KBTK: 1, KTB: 1,
+  KTKL: 1, MANX: 1, MBF: 1, MDON: 1, MDVR: 1, MUDR: 1, NPJB: 1, NQTD: 1,
+  NSODN: 1, NTRH: 1, PBD: 1, PKYS: 1, RKI: 1, SAVR: 1, SDAM: 1, SDDE: 1,
+  SDJS: 1, SDMM: 1, SORA: 1, SQDE: 1, SQTE: 1, URVRSP: 1, VRKM: 1, YAHO: 1,
+  YMDD: 1, YMDS: 1
+};
+var DMM_DIRECT_BLOCKED_CODES = {
+  'START-227': 1, 'START-334': 1, 'START-302': 1, 'START-349': 1, 'START-339': 1,
+  'START-310': 1, 'START-314': 1, 'START-287': 1, 'START-273': 1, 'START-266': 1,
+  'START-304': 1, 'START-285': 1, 'START-276': 1, 'START-135': 1, 'START-62': 1,
+  'START-23': 1, 'START-14': 1, 'STARS-977': 1, 'STARS-917': 1, 'STARS-915': 1,
+  'STARS-91501': 1, 'SDNM-39101': 1, 'MIDD-946': 1, 'MIDD-966': 1, 'MIKR-12': 1,
+  'MIKR-21': 1, 'FLAV-421': 1, 'SQTE-257': 1, 'SQTE-187': 1, 'SQTE-140': 1, 'SQTE-128': 1
+};
+var DMM_DIRECT_BLOCKED_RANGES = [
+  { prefix: 'SQTE', min: 1, max: 70 },
+  { prefix: 'SDDE', min: 1, max: 100 }
+];
+var MGSTAGE_COVER_RULES = { ABF: { maker: 'prestige' }, ABW: { maker: 'prestige' }, ABP: { maker: 'prestige' }, CHN: { maker: 'prestige' }, PPT: { maker: 'prestige' } };
+var MGSTAGE_PREFIXES = { ABF: 1, ABW: 1, ABP: 1, CHN: 1, PPT: 1 };
+
+function normalizeDmmPrefix(prefix) {
+  var value = String(prefix || '').toUpperCase();
+  return value === 'REBDB' ? 'REBD' : value;
+}
+
+// 从番号文本解析 PREFIX-123（有分隔符允许数字片商前缀；无分隔符前缀须字母结尾）
+function extractStandardCode(value) {
+  var text = String(value || '').toUpperCase();
+  if (!text || text.indexOf('XXX-AV') >= 0 || /\bFC2(?:[- ]?PPV)?[- ]?\d{5,8}\b/.test(text)) return '';
+  var match =
+    text.match(/\b([A-Z0-9]{2,10})[\s_-]+(\d{1,8})([A-Z]?)\b/) ||
+    text.match(/\b([A-Z0-9]{1,9}[A-Z])(\d{1,8})([A-Z]?)\b/);
+  if (!match || !/[A-Z]/.test(match[1])) return '';
+  var number = String(parseInt(match[2], 10));
+  if (!number || number === '0' || number === 'NaN') return '';
+  return match[1] + '-' + number + (match[3] || '');
+}
+
+function parseStandardCodeParts(value) {
+  var code = extractStandardCode(value);
+  if (!code) return null;
+  var match = code.match(/^([A-Z0-9]+)-(\d{1,8})([A-Z]?)$/);
+  if (!match) return null;
+  var prefix = match[1].toUpperCase();
+  var number = String(parseInt(match[2], 10));
+  if (!number || number === '0' || number === 'NaN') return null;
+  return {
+    prefix: prefix,
+    prefixLower: prefix.toLowerCase(),
+    number: number,
+    number3: number.length < 3 ? ('000' + number).slice(-3) : number,
+    number5: number.length < 5 ? ('00000' + number).slice(-5) : number,
+    suffix: match[3] || '',
+    code: prefix + '-' + number + (match[3] || '')
+  };
+}
+
+function isDmmDirectBlockedCode(parts) {
+  if (!parts) return false;
+  var prefix = normalizeDmmPrefix(parts.prefix);
+  var number = parseInt(parts.number, 10);
+  if (DMM_DIRECT_BLOCKED_CODES[prefix + '-' + parts.number]) return true;
+  if (!isFinite(number)) return false;
+  for (var i = 0; i < DMM_DIRECT_BLOCKED_RANGES.length; i++) {
+    var range = DMM_DIRECT_BLOCKED_RANGES[i];
+    if (range.prefix === prefix && number >= range.min && number <= range.max) return true;
+  }
+  return false;
+}
+
+function isDirectDmmSeries(parts) {
+  return !!(parts && !isDmmDirectBlockedCode(parts) && DMM_DIRECT_PREFIXES[normalizeDmmPrefix(parts.prefix)]);
+}
+
+function buildDmmContentIdFromParts(parts) {
+  if (!parts) return '';
+  var code = String(parts.code || '').toUpperCase();
+  if (code && DMM_CONTENT_ID_OVERRIDES[code]) return DMM_CONTENT_ID_OVERRIDES[code];
+  var prefix = normalizeDmmPrefix(parts.prefix);
+  var numericPrefix = DMM_CONTENT_PREFIX_MAP[prefix] || '';
+  if (!numericPrefix && /^SD[A-Z]{2,3}$/.test(prefix)) numericPrefix = '1';
+  return numericPrefix + prefix.toLowerCase() + parts.number5 + String(parts.suffix || '').toLowerCase();
+}
+
+function buildDmmCoverCandidatesFromContentId(contentId) {
+  var id = String(contentId || '').toLowerCase();
+  if (!id) return { posterCandidates: [], backdropCandidates: [] };
+  return {
+    posterCandidates: [
+      'https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/' + id + '/' + id + 'ps.jpg',
+      'https://pics.dmm.co.jp/digital/video/' + id + '/' + id + 'ps.jpg'
+    ],
+    backdropCandidates: [
+      'https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/' + id + '/' + id + 'pl.jpg',
+      'https://pics.dmm.co.jp/digital/video/' + id + '/' + id + 'pl.jpg'
+    ]
+  };
+}
+
+function buildMgstageCoverCandidatesFromParts(parts, rule) {
+  if (!parts || !rule || !rule.maker) return { posterCandidates: [], backdropCandidates: [] };
+  var prefix = parts.prefixLower;
+  var number = parts.number3;
+  if (!prefix || !number) return { posterCandidates: [], backdropCandidates: [] };
+  var dvdDash = prefix + '-' + number;
+  var base = 'https://image.mgstage.com/images/' + rule.maker + '/' + prefix + '/' + number;
+  return {
+    posterCandidates: [base + '/pf_e_' + dvdDash + '.jpg', base + '/pf_o1_' + dvdDash + '.jpg'],
+    backdropCandidates: [base + '/pb_e_' + dvdDash + '.jpg']
+  };
+}
+
+function buildImageCandidatesFromValue(value) {
+  var parts = parseStandardCodeParts(value);
+  if (!parts) return { strategy: 'site', posterCandidates: [], backdropCandidates: [] };
+  if (isDirectDmmSeries(parts)) {
+    var dmm = buildDmmCoverCandidatesFromContentId(buildDmmContentIdFromParts(parts));
+    dmm.strategy = 'direct-dmm';
+    dmm.parts = parts;
+    return dmm;
+  }
+  if (MGSTAGE_PREFIXES[parts.prefix]) {
+    var mg = buildMgstageCoverCandidatesFromParts(parts, MGSTAGE_COVER_RULES[parts.prefix]);
+    mg.strategy = 'mgstage';
+    mg.parts = parts;
+    return mg;
+  }
+  return { strategy: 'site', posterCandidates: [], backdropCandidates: [], parts: parts };
+}
+
+// 列表封面：DMM/MGStage 白名单番号用高清 JPG，否则站点缩略图
+function buildListCoverUrl(code, siteFallback) {
+  var candidates = buildImageCandidatesFromValue(code);
+  if ((candidates.strategy === 'direct-dmm' || candidates.strategy === 'mgstage') &&
+      candidates.posterCandidates.length) {
+    return candidates.posterCandidates[0];
+  }
+  return (siteFallback || '').trim() || undefined;
+}
+
+// 详情大图：优先 DMM/MGStage 横版大图（pl），否则站点封面
+function buildDetailCoverUrl(code, siteFallback) {
+  var candidates = buildImageCandidatesFromValue(code);
+  if ((candidates.strategy === 'direct-dmm' || candidates.strategy === 'mgstage') &&
+      candidates.backdropCandidates.length) {
+    return candidates.backdropCandidates[0];
+  }
+  return (siteFallback || '').trim();
+}
+
+// 站点预告片（预览短片，来自页面载荷 previewVideoUrl）
+function extractPreviewVideoUrl(html) {
+  if (!html) return '';
+  var m = /previewVideoUrl4?k?\\?"?\s*:\s*\\?"([^"\\\s]{1,300}\.mp4)/.exec(String(html));
+  if (!m) return '';
+  var path = decodeEscapes(m[1]);
+  if (/^https?:\/\//i.test(path)) return path;
+  if (path.charAt(0) !== '/') path = '/' + path;
+  return BASE + path;
+}
+
 // 解析影片卡片网格（列表页 / 搜索页 / 演员作品页通用）
 // 结构: .site-catalog-grid .group > a(封面+img[alt]+角标+时长) + a > .site-card-copy > h3.site-card-title
 function parseVideoCards($) {
@@ -200,11 +393,25 @@ function parseVideoCards($) {
     seen[m[1]] = true;
     var slug = m[1];
 
+    // 标题优先取 h3 的 title 属性（含番号），img 缺失时也可解析番号
+    var titleEl = copy.find('h3.site-card-title').first();
+    var title = (titleEl.attr('title') || '').trim() || titleEl.text().replace(/\s+/g, ' ').trim();
+
     var group = copy.closest('.group');
     if (!group || !group.length) group = copy.parent();
     var img = group.find('img').first();
     var coverUrl = (img.attr('src') || '').trim();
     var altTitle = (img.attr('alt') || '').trim();
+
+    // DMM/MGStage 高清封面：按番号取白名单高清 JPG。
+    // 站点 SSR 只为前几张卡片渲染 <img>，其余卡片封面由浏览器水合填充，
+    // 因此番号改从标题/链接解析（不再依赖 img 的 alt）。
+    var code = extractStandardCode(altTitle || title || slug);
+    if (!code) {
+      var cm = /\/cover\/thumb\/([A-Z0-9]{2,10}-\d{1,8}[A-Z]?)[_.]/i.exec(coverUrl);
+      if (cm) code = cm[1].toUpperCase();
+    }
+    var finalCover = buildListCoverUrl(code, coverUrl);
 
     // 角标（无码 | 字幕 | 4K 等）
     var badges = [];
@@ -225,16 +432,13 @@ function parseVideoCards($) {
       if (!durationText && /^\d{1,2}:\d{2}(:\d{2})?$/.test(t)) durationText = t;
     });
 
-    var titleEl = copy.find('h3.site-card-title').first();
-    var title = (titleEl.attr('title') || '').trim() || altTitle;
-    if (!title) title = titleEl.text().replace(/\s+/g, ' ').trim();
     if (!title) return;
     items.push({
       id: slug,
       type: 'url',
       link: '/zh/videos/' + slug,
       title: title,
-      coverUrl: coverUrl || undefined,
+      coverUrl: finalCover || undefined,
       coverRatio: 1.7778,
       subtitle: badges.join(' · ') || undefined,
       durationText: durationText || undefined
@@ -369,17 +573,23 @@ async function buildVideoDetail($, slug, link, html) {
 
   var studio = (ld && ld.productionCompany && ld.productionCompany.name) || '';
   var durationText = isoDurationToText(ld && ld.duration);
-  var coverUrl = (ld && ld.thumbnailUrl) || '';
+  var siteCover = (ld && ld.thumbnailUrl) || '';
   var releaseDate = ld && ld.uploadDate ? String(ld.uploadDate).slice(0, 10) : undefined;
+  // DMM/MGStage 高清大图（横版 pl），白名单外回退站点封面
+  var coverUrl = buildDetailCoverUrl(extractStandardCode(title) || codeFromSlug(slug), siteCover) || siteCover;
 
   // 尝试取播放地址（站点有服务端签名保护，失败属正常，忽略即可）
   var videoUrl = await tryGetVideoUrl(codeFromSlug(slug));
+
+  // 预告片（站点预览短片 previewVideoUrl）
+  var previewUrl = extractPreviewVideoUrl(html);
+  var trailers = previewUrl ? [{ coverUrl: coverUrl || undefined, videoUrl: previewUrl }] : [];
 
   var descParts = [];
   if (studio) descParts.push('片商: ' + studio);
   if (ld && ld.description) descParts.push(String(ld.description));
 
-  // 磁力下载（来自页面数据载荷），放入相关内容栏；与 javdb 一致，点击即转存光鸭
+  // 磁力下载（来自页面数据载荷，按文件大小降序），放入相关内容栏；与 javdb 一致，点击即转存光鸭
   var magnets = extractMagnets(html || '');
   var relatedItems = [];
   for (var mi = 0; mi < magnets.length; mi++) {
@@ -394,7 +604,7 @@ async function buildVideoDetail($, slug, link, html) {
       id: 'magnet:' + mg.hash,
       type: 'url',
       link: GY_MAGNET_LINK_PREFIX + mg.hash,
-      title: '磁力下载' + (mg.size ? ' · ' + mg.size : ''),
+      title: '磁力下载' + (mg.size ? ' · ' + mg.size : '') + (mg.shareDate ? ' · ' + mg.shareDate : ''),
       subtitle: mg.title || undefined,
       coverUrl: coverUrl || undefined
     });
@@ -414,6 +624,7 @@ async function buildVideoDetail($, slug, link, html) {
     durationText: durationText || undefined,
     videoUrl: videoUrl || undefined,
     playerType: videoUrl ? 'system' : undefined,
+    trailers: trailers.length ? trailers : undefined,
     relatedItems: relatedItems.length ? relatedItems : undefined
   };
 }
@@ -436,10 +647,18 @@ function extractMagnets(html) {
     var magnetUri = 'magnet:?xt=urn:btih:' + m[1] + decodeEscapes(paramPart);
     var size = (rest.match(/size\\?"?\s*:\s*\\?"([^"\\]{1,24})/) || [])[1] || '';
     var mTitle = (rest.match(/title\\?"?\s*:\s*\\?"([^"\\]{1,300})/) || [])[1] || '';
+    var numberSize = (rest.match(/numberSize\\?"?\s*:\s*\\?"(\d{1,15})/) || [])[1] || '0';
+    var shareDate = (rest.match(/shareDate\\?"?\s*:\s*\\?"([^"\\]{1,40})/) || [])[1] || '';
     if (!items.some(function (x) { return x.hash === m[1].toUpperCase(); })) {
-      items.push({ hash: m[1].toUpperCase(), magnet: magnetUri, size: size, title: mTitle });
+      items.push({
+        hash: m[1].toUpperCase(), magnet: magnetUri, size: size, title: mTitle,
+        numberSize: parseInt(numberSize, 10) || 0,
+        shareDate: shareDate ? String(shareDate).slice(0, 10) : ''
+      });
     }
   }
+  // 按文件大小降序（numberSize 为精确字节数）
+  items.sort(function (a, b) { return (b.numberSize || 0) - (a.numberSize || 0); });
   return items;
 }
 
@@ -463,6 +682,7 @@ function buildMagnetDetail(slug, link, hash, html) {
   var lines = [mg.magnet];
   if (mg.title) lines.push('原名: ' + mg.title);
   if (mg.size) lines.push('大小: ' + mg.size);
+  if (mg.shareDate) lines.push('分享日期: ' + mg.shareDate);
 
   return {
     id: link,
