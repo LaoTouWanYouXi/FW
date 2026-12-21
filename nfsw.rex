@@ -128,6 +128,24 @@
       "version": "1.0.0",
       "author": "老头",
       "url": "https://raw.githubusercontent.com/LaoTouWanYouXi/FW/main/widgets/javcosmos.js"
+    },
+    {
+      "id": "com.laotou.getav",
+      "title": "GetAV 影片库",
+      "description": "GetAV(getav.co) 影片库：热门/最新/无码/字幕/4K/演员/番号/搜索",
+      "requiredVersion": "0.0.7",
+      "version": "1.3.0",
+      "author": "老头",
+      "url": "https://raw.githubusercontent.com/LaoTouWanYouXi/FW/refs/heads/main/widgets/getav.js"
+    },
+    {
+      "id": "rex.cosxive.twixive",
+      "title": "CosXive · TwiXive",
+      "description": "角色扮演与普通图视榜单：排行/趋势/最新/用户",
+      "requiredVersion": "0.0.7",
+      "version": "1.1.0",
+      "author": "老头",
+      "url": "https://raw.githubusercontent.com/LaoTouWanYouXi/FW/refs/heads/main/widgets/cosxive-twixive.js"
     }
   ]
 }
