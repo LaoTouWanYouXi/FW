@@ -1310,7 +1310,7 @@ function firstEnumValue(options) {
 WidgetMetadata = {
   id: "forward.javdb",
   title: "JavDB",
-  version: "5.2.8",
+  version: "5.2.9",
   requiredVersion: "0.1.0",
   description: "JavDB：榜单/厂牌/分类浏览；随心推荐（随机聚合最近更新）；18mag 番号磁力转存光鸭（不提供播放源）；沿用账号/匿名接口分级；网页登录验证码回填",
   author: "老头",
@@ -6151,7 +6151,9 @@ function enumLabelOf(moduleId, paramName, value) {
 function prependKindDescription(rows, kind, label) {
   var name = String(label || "").trim();
   if (!name) return rows;
-  return (rows || []).map(function (row) {
+  // 防御：rows 必须是数组（历史上误传过 Promise 导致整卡无数据），非数组原样返回
+  if (!Array.isArray(rows)) return rows;
+  return rows.map(function (row) {
     if (!row || row.type === "text") return row;
     var base = row.description ? String(row.description) : "";
     if (base.indexOf(kind + ": ") === 0 || base.indexOf(kind + "：") === 0) return row;
@@ -17915,7 +17917,7 @@ async function loadMaker(params) {
       // 匿名优先（减少账号请求量防封控）；若匿名被拒且本地有 Token，apiGet 会自动转 Token 通道兜底
       { auth: false }
     );
-    return prependKindDescription(enrichListMovies((data && data.movies) || [], params), "厂牌", makerLabel);
+    return prependKindDescription(await enrichListMovies((data && data.movies) || [], params), "厂牌", makerLabel);
   } catch (error) {
     console.error("[javdb] 厂牌浏览失败:", (error && error.message) || error);
     throw error;
@@ -17976,7 +17978,7 @@ async function loadCategoryAggregated(category, params) {
   if (!merged.length) throw new Error("未找到相关影片");
   var rand = seededRandom("javdb-category:" + category + ":" + page);
   var pageRows = paginateArray(shuffleSeeded(merged, rand), page, CATEGORY_AGGREGATE_PAGE_SIZE);
-  return pageRows.length ? prependKindDescription(enrichListMovies(pageRows, params), "分类", label) : [];
+  return pageRows.length ? prependKindDescription(await enrichListMovies(pageRows, params), "分类", label) : [];
 }
 
 /** 分类标签（可视化：主题/角色/服装…） */
@@ -18005,7 +18007,7 @@ async function loadCategory(params) {
     );
     var movies = (data && data.movies) || [];
     if (!movies.length) throw new Error("未找到相关影片");
-    return prependKindDescription(enrichListMovies(movies, params), "分类", tag);
+    return prependKindDescription(await enrichListMovies(movies, params), "分类", tag);
   } catch (error) {
     console.error("[javdb] 分类浏览失败:", (error && error.message) || error);
     throw error;
@@ -18020,7 +18022,7 @@ async function loadNewActors(params) {
     var actressId = String((params && params.actress) || "W1Egq").trim() || "W1Egq";
     var actressLabel = enumLabelOf("newActorsRanking", "actress", actressId) || enumLabelOf("javdbActressRanking", "actress", actressId);
     var movies = await fetchActressTagMovies(params, actressId);
-    return prependKindDescription(enrichListMovies(movies, params), "女优", actressLabel);
+    return prependKindDescription(await enrichListMovies(movies, params), "女优", actressLabel);
   } catch (error) {
     console.error("[javdb] 热门新人榜失败:", (error && error.message) || error);
     throw error;
@@ -18038,7 +18040,7 @@ async function loadActorsRanking(params) {
     var actressId = String((params && params.actress) || "BzpA").trim() || "BzpA";
     var actressLabel = enumLabelOf("javdbActressRanking", "actress", actressId) || enumLabelOf("newActorsRanking", "actress", actressId);
     var movies = await fetchActressTagMovies(params, actressId);
-    return prependKindDescription(enrichListMovies(movies, params), "女优", actressLabel);
+    return prependKindDescription(await enrichListMovies(movies, params), "女优", actressLabel);
   } catch (error) {
     console.error("[javdb] JAVDB女优榜单失败:", (error && error.message) || error);
     throw error;
