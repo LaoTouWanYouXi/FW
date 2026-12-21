@@ -1,16 +1,18 @@
 var WidgetMetadata = {
   id: "rex.cosxive.twixive",
   title: "CosXive · TwiXive",
-  version: "1.1.0",
+  version: "1.1.1",
   requiredVersion: "0.0.7",
   contentType: "video",
   description: "CosXive（角色扮演）与 TwiXive（普通）的图片 / 视频榜单：排行、趋势、最新、用户",
   author: "老头",
   site: "https://cosxive.net",
+  iconurl: "https://cosxive.net/images/cosxive-favicon.png",
   modules: [
     {
       id: "ranking",
       title: "排行",
+      iconurl: "https://cosxive.net/images/cosxive-favicon.png",
       functionName: "loadRanking",
       cacheDuration: 600,
       params: [
@@ -44,6 +46,7 @@ var WidgetMetadata = {
     {
       id: "trend",
       title: "趋势",
+      iconurl: "https://cosxive.net/images/cosxive-favicon.png",
       functionName: "loadTrend",
       cacheDuration: 600,
       params: [
@@ -69,6 +72,7 @@ var WidgetMetadata = {
     {
       id: "new",
       title: "最新",
+      iconurl: "https://cosxive.net/images/cosxive-favicon.png",
       functionName: "loadNew",
       cacheDuration: 300,
       params: [
@@ -94,6 +98,7 @@ var WidgetMetadata = {
     {
       id: "users",
       title: "用户",
+      iconurl: "https://cosxive.net/images/cosxive-favicon.png",
       functionName: "loadUsers",
       cacheDuration: 600,
       params: [

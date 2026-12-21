@@ -2,22 +2,22 @@
 // 数据源: https://getav.co （按站点左侧导航分类）
 // 说明: 站点播放地址由服务端签名保护，模块详情页提供影片资料，
 //       并尝试通过 client-state -> stream 接口取流（失败则忽略）。
-// 登录: 站点登录表单带 Cloudflare Turnstile 人机验证，且 Rex 不回传网页
-//       Cookie，故无法在模块内集成登录流程；浏览/搜索无需登录。
+// 登录: 模块内直连登录接口（自定义 Origin 绕过来源校验）；浏览/搜索无需登录。
 
 var WidgetMetadata = {
   id: 'com.laotou.getav',
   title: 'GetAV 影片库',
-  version: '1.3.0',
+  version: '1.3.3',
   requiredVersion: '0.0.7',
-  description: 'GetAV(getav.co) 影片库：热门/最新/无码/字幕/4K/演员/题材/片商/系列/番号/导演/搜索；磁力转存光鸭云盘（参数与 javdb 模块一致）',
+  description: 'GetAV(getav.co) 影片库：热门/最新/无码/字幕/4K/演员/题材/片商/系列/番号/导演/搜索；磁力转存光鸭云盘（token 与 javdb 模块共用缓存，自动发现）',
   author: '老头',
   site: 'https://getav.co',
+  iconUrl: 'https://getav.co/brand/logo.png',
   globalParams: [
     { name: 'email', title: '登录邮箱', type: 'input' },
-    { name: 'password', title: '登录密码', type: 'input' },
-    { name: 'guangya_token', title: '光鸭 refresh_token (gy.- 开头)', type: 'input' },
-    { name: 'guangya_parent_id', title: '光鸭转存目录 ID (可选)', type: 'input' }
+    { name: 'password', title: '登录密码', type: 'input' }
+    // 光鸭 token / 目录 ID 不做输入参数：与 javdb 模块相同，从 sharedCache('shared.params')
+    // 命名空间自动发现（javdb 转存时会把 guangya_token / guangya_parent_id 写入该共享缓存）
   ],
   globalActions: [
     { id: 'login', title: '账号登录', functionName: 'loginAccount' },
@@ -145,7 +145,12 @@ function isCloudflareChallenge(html) {
 }
 
 async function fetchPage(url) {
-  var headers = { 'Accept-Language': 'zh-CN,zh;q=0.9' };
+  // 站点 Cloudflare 会拦脚本类 UA（curl 等直接 403），必须显式带浏览器 UA
+  var headers = {
+    'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+    'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'zh-CN,zh;q=0.9'
+  };
   // 已登录时附带会话凭据（Cookie 或 Bearer Token）
   var session = Widget.storage.get('getavSession');
   if (session && session.value) {
@@ -497,10 +502,10 @@ function buildMagnetDetail(slug, link, hash, html) {
 // 尝试 client-state -> stream 接口（需站点未对该请求加防护才能成功）
 async function tryGetVideoUrl(code) {
   try {
-    var cs = await Widget.http.get(BASE + '/api/movies/' + code + '/client-state');
+    var cs = await Widget.http.get(BASE + '/api/movies/' + code + '/client-state', { headers: { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' } });
     var token = cs.data && cs.data.data && cs.data.data.viewToken;
     if (!token) return null;
-    var r = await Widget.http.get(BASE + '/api/movies/' + code + '/stream?token=' + encodeURIComponent(token));
+    var r = await Widget.http.get(BASE + '/api/movies/' + code + '/stream?token=' + encodeURIComponent(token), { headers: { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' } });
     var body = r.data;
     var text = typeof body === 'string' ? body : JSON.stringify(body);
     var m = /https?:\\?\/\\?\/[^"'\s\\]+\.(?:mp4|m3u8)[^"'\s\\]*/.exec(text);
@@ -542,7 +547,8 @@ async function loginAccount(params) {
           'Content-Type': 'application/json',
           'Origin': 'https://getav.co',
           'Referer': BASE + '/zh/login',
-          'Accept': 'application/json'
+          'Accept': 'application/json',
+          'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
         }
       });
   } catch (e) {
@@ -1473,9 +1479,12 @@ async function gySaveMagnet(magnet, cfg) {
   };
 }
 
+// 光鸭 token 不做模块入参：与 javdb 相同的发现式读取——
+//   优先 sharedCache('shared.params') 共享缓存（javdb 转存后自动轮换回写），
+//   其次本模块存储（轮换副本），最后全库扫描 gy. 形态
 async function gyGetConfig() {
   var token = await resolveGuangyaTokenAsync({});
-  var parentId = gyReadStore("guangya_parent_id");
+  var parentId = (await gyReadStoreAsync("shared.params.guangya_parent_id")) || gyReadStore("guangya_parent_id");
   return {
     guangya_token: token,
     guangya_parent_id: parentId,
@@ -1506,7 +1515,7 @@ async function handleGuangyaMagnetSave(hash) {
       id: hash,
       type: "url",
       title: "未配置光鸭",
-      description: "请在模块全局参数中填写光鸭 refresh_token（gy.- 开头），并先打开任意列表页让模块缓存该参数",
+      description: "未在共享缓存中发现光鸭 refresh_token。请先在 javdb 模块成功转存一次光鸭（会自动写入共享缓存），或在模块设置中配置后重试",
       link: link
     };
   }
