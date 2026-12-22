@@ -8,7 +8,7 @@ var WidgetMetadata = {
   id: 'com.laotou.getav',
   title: 'GetAV 影片库',
   version: '1.5.0',
-  requiredVersion: '1.5.0',
+  requiredVersion: '0.1.0',
   description: 'GetAV(getav.co) 影片库：热门/最新/无码/字幕/4K/搜索；演员/题材/片商/系列/番号/导演为枚举选择直出作品列表；磁力转存光鸭云盘（token 与 javdb 共用缓存）',
   author: '老头',
   site: 'https://getav.co',
