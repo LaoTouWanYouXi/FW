@@ -7,10 +7,10 @@
 var WidgetMetadata = {
   id: 'com.laotou.getav',
   title: 'GetAV 影片库',
-  version: '1.5.0',
+  version: '1.6.0',
   requiredVersion: '0.1.0',
   description: 'GetAV(getav.co) 影片库：热门/最新/无码/字幕/4K/搜索；演员/题材/片商/系列/番号/导演为枚举选择直出作品列表；磁力转存光鸭云盘（token 与 javdb 共用缓存）',
-  author: '老头',
+  author: 'LaoTouWanYouXi',
   site: 'https://getav.co',
   iconUrl: 'https://getav.co/brand/logo.png',
   globalParams: [
@@ -341,7 +341,7 @@ function buildImageCandidatesFromValue(value) {
   return { strategy: 'site', posterCandidates: [], backdropCandidates: [], parts: parts };
 }
 
-// 列表封面：DMM/MGStage 白名单番号用高清 JPG，否则站点缩略图
+// 列表封面：DMM/MGStage 白名单番号用高清竖版 JPG（ps），否则站点横版缩略图
 function buildListCoverUrl(code, siteFallback) {
   var candidates = buildImageCandidatesFromValue(code);
   if ((candidates.strategy === 'direct-dmm' || candidates.strategy === 'mgstage') &&
@@ -349,6 +349,16 @@ function buildListCoverUrl(code, siteFallback) {
     return candidates.posterCandidates[0];
   }
   return (siteFallback || '').trim() || undefined;
+}
+
+// 列表封面宽高比：DMM/MGStage 竖版为 0.71（FANZA 盒装竖图），站点缩略图为 16:9
+function buildListCoverRatio(code, siteFallback) {
+  var candidates = buildImageCandidatesFromValue(code);
+  if ((candidates.strategy === 'direct-dmm' || candidates.strategy === 'mgstage') &&
+      candidates.posterCandidates.length) {
+    return 0.71;
+  }
+  return 1.7778;
 }
 
 // 详情大图：优先 DMM/MGStage 横版大图（pl），否则站点封面
@@ -412,6 +422,7 @@ function parseVideoCards($) {
       if (cm) code = cm[1].toUpperCase();
     }
     var finalCover = buildListCoverUrl(code, coverUrl);
+    var finalRatio = buildListCoverRatio(code, coverUrl);
 
     // 角标（无码 | 字幕 | 4K 等）
     var badges = [];
@@ -439,7 +450,7 @@ function parseVideoCards($) {
       link: '/zh/videos/' + slug,
       title: title,
       coverUrl: finalCover || undefined,
-      coverRatio: 1.7778,
+      coverRatio: finalRatio,
       subtitle: badges.join(' · ') || undefined,
       durationText: durationText || undefined
     });
@@ -575,19 +586,54 @@ async function buildVideoDetail($, slug, link, html) {
   var durationText = isoDurationToText(ld && ld.duration);
   var siteCover = (ld && ld.thumbnailUrl) || '';
   var releaseDate = ld && ld.uploadDate ? String(ld.uploadDate).slice(0, 10) : undefined;
-  // DMM/MGStage 高清大图（横版 pl），白名单外回退站点封面
-  var coverUrl = buildDetailCoverUrl(extractStandardCode(title) || codeFromSlug(slug), siteCover) || siteCover;
+  // DMM/MGStage 高清竖版海报(ps)；详情页不再赋值 coverUrl/backdropPaths，
+  // 避免覆盖列表卡片已带的高清图（详情沿用列表封面）
+  var hdCode = extractStandardCode(title) || codeFromSlug(slug);
+  var hdCands = buildImageCandidatesFromValue(hdCode);
+  var isHd = (hdCands.strategy === 'direct-dmm' || hdCands.strategy === 'mgstage');
+  var posterUrl = isHd && hdCands.posterCandidates.length ? hdCands.posterCandidates[0] : siteCover;
 
-  // 尝试取播放地址（站点有服务端签名保护，失败属正常，忽略即可）
-  var videoUrl = await tryGetVideoUrl(codeFromSlug(slug));
+  // 播放源：videoSources 多版本 HLS（默认最高画质），失败回退 stream 接口
+  var sources = extractVideoSources(html);
+  var videoUrl = null;
+  if (sources.length) {
+    videoUrl = sources[0].url;
+    console.log('播放源 ' + sources.length + ' 个版本，默认: ' + sources[0].type);
+  } else {
+    videoUrl = await tryGetVideoUrl(codeFromSlug(slug));
+  }
+
+  // 外挂字幕（站点 subtitles，vtt，中文字幕优先）
+  var subs = extractSubtitles(html);
+  var externalSubtitles = null;
+  if (subs.length) {
+    var defaultIdx = -1;
+    for (var si = 0; si < subs.length; si++) {
+      if (subs[si].language === 'zh') { defaultIdx = si; break; }
+    }
+    if (defaultIdx < 0) defaultIdx = 0;
+    externalSubtitles = subs.map(function (s, i) {
+      var name = SUBTITLE_LANG_NAMES[s.language] || s.language;
+      return {
+        url: s.url,
+        title: name + (s.refined ? '(精校)' : ''),
+        language: s.language,
+        isDefault: i === defaultIdx
+      };
+    });
+    console.log('外挂字幕 ' + externalSubtitles.length + ' 条');
+  }
 
   // 预告片（站点预览短片 previewVideoUrl）
   var previewUrl = extractPreviewVideoUrl(html);
-  var trailers = previewUrl ? [{ coverUrl: coverUrl || undefined, videoUrl: previewUrl }] : [];
+  var trailers = previewUrl ? [{ coverUrl: posterUrl || undefined, videoUrl: previewUrl }] : [];
 
   var descParts = [];
   if (studio) descParts.push('片商: ' + studio);
   if (ld && ld.description) descParts.push(String(ld.description));
+  if (sources.length > 1) {
+    descParts.push('可播放版本: ' + sources.map(function (s) { return s.type; }).join(', '));
+  }
 
   // 磁力下载（来自页面数据载荷，按文件大小降序），放入相关内容栏；与 javdb 一致，点击即转存光鸭
   var magnets = extractMagnets(html || '');
@@ -598,15 +644,17 @@ async function buildVideoDetail($, slug, link, html) {
       magnet: mg.magnet,
       size: mg.size,
       title: mg.title,
-      backdropPath: coverUrl || ''
+      backdropPath: posterUrl || ''
     });
     relatedItems.push({
       id: 'magnet:' + mg.hash,
       type: 'url',
       link: GY_MAGNET_LINK_PREFIX + mg.hash,
-      title: '磁力下载' + (mg.size ? ' · ' + mg.size : '') + (mg.shareDate ? ' · ' + mg.shareDate : ''),
+      title: '磁力下载' + (mg.size ? ' · ' + mg.size : '') +
+        (mg.tags && mg.tags.length ? ' · ' + mg.tags.join(' ') : ''),
       subtitle: mg.title || undefined,
-      coverUrl: coverUrl || undefined
+      coverUrl: posterUrl || undefined,
+      coverRatio: 0.71
     });
   }
 
@@ -616,8 +664,8 @@ async function buildVideoDetail($, slug, link, html) {
     link: link,
     title: title,
     description: descParts.join('\n\n') || undefined,
-    coverUrl: coverUrl || undefined,
-    backdropPaths: coverUrl ? [coverUrl] : undefined,
+    posterPath: posterUrl || undefined,
+    detailPoster: posterUrl || undefined,
     releaseDate: releaseDate,
     peoples: peoples.length ? peoples : undefined,
     genreItems: genreItems.length ? genreItems : undefined,
@@ -625,6 +673,7 @@ async function buildVideoDetail($, slug, link, html) {
     videoUrl: videoUrl || undefined,
     playerType: videoUrl ? 'system' : undefined,
     trailers: trailers.length ? trailers : undefined,
+    externalSubtitles: externalSubtitles || undefined,
     relatedItems: relatedItems.length ? relatedItems : undefined
   };
 }
@@ -653,7 +702,8 @@ function extractMagnets(html) {
       items.push({
         hash: m[1].toUpperCase(), magnet: magnetUri, size: size, title: mTitle,
         numberSize: parseInt(numberSize, 10) || 0,
-        shareDate: shareDate ? String(shareDate).slice(0, 10) : ''
+        shareDate: shareDate ? String(shareDate).slice(0, 10) : '',
+        tags: magnetTags(mTitle)
       });
     }
   }
@@ -667,6 +717,84 @@ function decodeEscapes(s) {
     .replace(/\\u0026/g, '&')
     .replace(/\\\//g, '/')
     .replace(/\\u003[fd]/gi, '');
+}
+
+// 从页面数据载荷中提取播放源（videoSources：raw 原版 / uc-u 无码版 × 240p-1080p）
+// url 为带签名的 HLS 清单（index.txt，实为 m3u8，AES-128），默认取最高画质
+function extractVideoSources(html) {
+  if (!html || html.indexOf('videoSources') < 0) return [];
+  var seg = html.slice(html.indexOf('videoSources'), html.indexOf('videoSources') + 150000);
+  var re = /type\\?"?\s*:\s*\\?"([a-z0-9\-_]+?)\\?"[\s\S]{0,400}?url\\?"?\s*:\s*\\?"(https:[^"\\]+)/g;
+  var m, items = [];
+  while ((m = re.exec(seg)) !== null) {
+    var res = /(\d{3,4})p/i.exec(m[1]);
+    items.push({ type: m[1], res: res ? parseInt(res[1], 10) : 0, url: decodeEscapes(m[2]) });
+  }
+  // 分辨率降序，同分辨率 raw 原版优先
+  items.sort(function (a, b) {
+    return b.res - a.res ||
+      (b.type.indexOf('raw') >= 0 ? 1 : 0) - (a.type.indexOf('raw') >= 0 ? 1 : 0);
+  });
+  var seen = {};
+  var out = [];
+  for (var i = 0; i < items.length; i++) {
+    if (seen[items[i].url]) continue;
+    seen[items[i].url] = true;
+    out.push(items[i]);
+  }
+  return out;
+}
+
+var SUBTITLE_LANG_NAMES = {
+  zh: '中文字幕', zhtw: '繁体字幕', en: '英文', ja: '日语', ko: '韩语',
+  vi: '越南语', id: '印尼语', th: '泰语'
+};
+
+// 从页面数据载荷中提取外挂字幕（subtitles：subtitlecat 机翻 / refined 精校，vtt）
+function extractSubtitles(html) {
+  if (!html || html.indexOf('subtitles') < 0) return [];
+  var seg = html.slice(html.indexOf('subtitles'), html.indexOf('subtitles') + 150000);
+  var re = /language\\?"?\s*:\s*\\?"([a-z]+)\\?"[\s\S]{0,300}?filePath\\?"?\s*:\s*\\?"(https:[^"\\]+\.vtt)/g;
+  var m, items = [];
+  while ((m = re.exec(seg)) !== null) {
+    var near = seg.slice(m.index, m.index + 600);
+    items.push({
+      language: m[1],
+      url: decodeEscapes(m[2]),
+      refined: near.indexOf('refined') >= 0
+    });
+  }
+  // 语言优先级：zh > zhtw > en > 其它；同语言精校优先
+  var order = { zh: 0, zhtw: 1, en: 2, ja: 3, ko: 4, vi: 5, id: 6, th: 7 };
+  items.sort(function (a, b) {
+    var oa = order[a.language] !== undefined ? order[a.language] : 9;
+    var ob = order[b.language] !== undefined ? order[b.language] : 9;
+    return oa - ob || (b.refined ? 1 : 0) - (a.refined ? 1 : 0);
+  });
+  var seen = {};
+  var out = [];
+  for (var i = 0; i < items.length; i++) {
+    if (seen[items[i].url]) continue;
+    seen[items[i].url] = true;
+    out.push(items[i]);
+  }
+  return out;
+}
+
+// 从磁力标题提取画质/版本标识（LTX、HD、1080P、破解等）
+function magnetTags(title) {
+  var t = String(title || '');
+  var tags = [];
+  if (/2160P|4K/i.test(t)) tags.push('4K');
+  else if (/1080P/i.test(t)) tags.push('1080P');
+  else if (/720P/i.test(t)) tags.push('720P');
+  if (/\bHD\b/.test(t)) tags.push('HD');
+  if (/LTX/i.test(t)) tags.push('LTX');
+  if (/60FPS/i.test(t)) tags.push('60FPS');
+  if (/破解/.test(t)) tags.push('破解');
+  if (/无码|UNCENSORED/i.test(t)) tags.push('无码');
+  if (/中文字幕/.test(t)) tags.push('中文字幕');
+  return tags;
 }
 
 // 磁力详情: 展示完整磁力串供复制使用
