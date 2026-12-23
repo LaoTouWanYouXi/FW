@@ -7,7 +7,7 @@
 var WidgetMetadata = {
   id: 'com.laotou.getav',
   title: 'GetAV 影片库',
-  version: '1.8.0',
+  version: '1.8.1',
   requiredVersion: '0.1.0',
   description: 'GetAV(getav.co) 影片库：热门/最新/无码/字幕/4K/搜索；演员/题材/片商/系列/番号/导演为枚举选择直出作品列表；磁力转存光鸭云盘（token 与 javdb 共用缓存）',
   author: 'LaoTouWanYouXi',
@@ -594,8 +594,8 @@ async function buildVideoDetail($, slug, link, html) {
   var isHd = (hdCands.strategy === 'direct-dmm' || hdCands.strategy === 'mgstage');
   var posterUrl = isHd && hdCands.posterCandidates.length ? hdCands.posterCandidates[0] : siteCover;
 
-  // 播放源：videoSources 多版本 HLS，默认最高画质原版；全部线路由 loadResource 资源入口提供
-  var sources = extractVideoSources(html);
+  // 播放源：无码版优先、画质降序，过滤 720 以下；全部线路由 loadResource 资源入口提供
+  var sources = playableSources(extractVideoSources(html));
   var videoUrl = null;
   if (sources.length) {
     videoUrl = sources[0].url;
@@ -852,21 +852,35 @@ function versionLabel(type) {
   return prefix + (res ? ' ' + res[1].toUpperCase() + 'P' : '');
 }
 
+// 播放源排序：无码版优先级最高，其次画质降序，过滤 720 以下（480P/240P 不提供）
+function playableSources(sources) {
+  return (sources || []).filter(function (s) {
+    return /(?:720|1080)p/i.test(s.type);
+  }).sort(function (a, b) {
+    var ua = a.type.indexOf('uc') >= 0 ? 0 : 1;
+    var ub = b.type.indexOf('uc') >= 0 ? 0 : 1;
+    if (ua !== ub) return ua - ub;
+    var ra = parseInt((/(\d{3,4})p/i.exec(a.type) || [0, 0])[1], 10);
+    var rb = parseInt((/(\d{3,4})p/i.exec(b.type) || [0, 0])[1], 10);
+    return rb - ra;
+  });
+}
+
 // ---------- 播放线路（资源入口，App 详情页线路选择） ----------
 // loadResource 固定约定：type:'stream'，返回 [{name,url,description,playerType}]
-// 详情页自带的默认版本为最高画质原版（videoUrl=sources[0]），其余版本在此切换
+// 详情页默认播放第一条（无码 1080P），其余版本在此切换
 async function loadResource(context) {
   var link = String((context && context.link) || '').split('?')[0];
   if (!link || link.indexOf('/zh/videos/') !== 0) {
     throw new Error('无法识别的详情链接: ' + link);
   }
   var html = await fetchPage(BASE + link);
-  var sources = extractVideoSources(html);
-  var lines = sources.map(function (s) {
+  var sources = playableSources(extractVideoSources(html));
+  var lines = sources.map(function (s, i) {
     return {
       name: versionLabel(s.type),
       url: s.url,
-      description: s.type === 'raw_1080p' ? '推荐 · 默认' : undefined,
+      description: i === 0 ? '默认 · 推荐' : undefined,
       playerType: 'system'
     };
   });
