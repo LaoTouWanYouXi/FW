@@ -7,7 +7,7 @@
 var WidgetMetadata = {
   id: 'com.laotou.getav',
   title: 'GetAV 影片库',
-  version: '1.6.0',
+  version: '1.7.1',
   requiredVersion: '0.1.0',
   description: 'GetAV(getav.co) 影片库：热门/最新/无码/字幕/4K/搜索；演员/题材/片商/系列/番号/导演为枚举选择直出作品列表；磁力转存光鸭云盘（token 与 javdb 共用缓存）',
   author: 'LaoTouWanYouXi',
@@ -515,7 +515,8 @@ async function loadDetail(link) {
   if (!link || String(link).indexOf('/zh/') !== 0) {
     throw new Error('无法识别的详情链接: ' + link);
   }
-  var html = await fetchPage(BASE + link);
+  // ver 参数是模块内部的播放版本切换标记，不发给站点
+  var html = await fetchPage(BASE + String(link).split('?')[0]);
   var $ = Widget.html.load(html);
 
   var vm = /\/zh\/videos\/([a-z0-9\-]+)/i.exec(link);
@@ -593,14 +594,29 @@ async function buildVideoDetail($, slug, link, html) {
   var isHd = (hdCands.strategy === 'direct-dmm' || hdCands.strategy === 'mgstage');
   var posterUrl = isHd && hdCands.posterCandidates.length ? hdCands.posterCandidates[0] : siteCover;
 
-  // 播放源：videoSources 多版本 HLS（默认最高画质），失败回退 stream 接口
+  // 播放源：videoSources 多版本 HLS（默认最高画质原版），失败回退 stream 接口
+  // ?ver=<type> 指定版本（相似作品栏的「播放」条目切换）
   var sources = extractVideoSources(html);
+  var verMatch = /[?&]ver=([a-z0-9_\-]+)/i.exec(link);
   var videoUrl = null;
   if (sources.length) {
-    videoUrl = sources[0].url;
-    console.log('播放源 ' + sources.length + ' 个版本，默认: ' + sources[0].type);
+    var chosen = null;
+    if (verMatch) {
+      for (var vi = 0; vi < sources.length; vi++) {
+        if (sources[vi].type.toLowerCase() === verMatch[1].toLowerCase()) chosen = sources[vi];
+      }
+    }
+    videoUrl = chosen ? chosen.url : sources[0].url;
+    console.log('播放源 ' + sources.length + ' 个版本，当前: ' + (chosen ? chosen.type : sources[0].type));
   } else {
     videoUrl = await tryGetVideoUrl(codeFromSlug(slug));
+  }
+
+  // 播放版本标识：raw -> 原版，uc-u -> 无码
+  function versionLabel(type) {
+    var res = /(\d{3,4})p/i.exec(type);
+    var prefix = type.indexOf('raw') >= 0 ? '原版' : (type.indexOf('uc') >= 0 ? '无码' : type);
+    return prefix + (res ? ' ' + res[1].toUpperCase() + 'P' : '');
   }
 
   // 外挂字幕（站点 subtitles，vtt，中文字幕优先）
@@ -636,8 +652,23 @@ async function buildVideoDetail($, slug, link, html) {
   }
 
   // 磁力下载（来自页面数据载荷，按文件大小降序），放入相关内容栏；与 javdb 一致，点击即转存光鸭
+  // 相关内容栏前置「播放」版本切换条目（默认版本除外，详情页直接播放默认版本）
   var magnets = extractMagnets(html || '');
   var relatedItems = [];
+  if (sources.length > 1 && !verMatch) {
+    for (var si2 = 1; si2 < sources.length; si2++) {
+      var s2 = sources[si2];
+      relatedItems.push({
+        id: 'ver:' + s2.type,
+        type: 'url',
+        link: link + (link.indexOf('?') >= 0 ? '&' : '?') + 'ver=' + encodeURIComponent(s2.type),
+        title: '播放 · ' + versionLabel(s2.type),
+        coverUrl: posterUrl || undefined,
+        coverRatio: 0.71
+      });
+    }
+  }
+  var magCode = extractStandardCode(title) || codeFromSlug(slug);
   for (var mi = 0; mi < magnets.length; mi++) {
     var mg = magnets[mi];
     await gyCacheMagnet(mg.hash, {
@@ -650,9 +681,8 @@ async function buildVideoDetail($, slug, link, html) {
       id: 'magnet:' + mg.hash,
       type: 'url',
       link: GY_MAGNET_LINK_PREFIX + mg.hash,
-      title: '磁力下载' + (mg.size ? ' · ' + mg.size : '') +
-        (mg.tags && mg.tags.length ? ' · ' + mg.tags.join(' ') : ''),
-      subtitle: mg.title || undefined,
+      title: magCode + (mg.tags && mg.tags.length ? ' · ' + mg.tags.join(' ') : ''),
+      subtitle: mg.size || undefined,
       coverUrl: posterUrl || undefined,
       coverRatio: 0.71
     });
