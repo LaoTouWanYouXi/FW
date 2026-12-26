@@ -558,7 +558,7 @@ var EXPLORE_FILTER_PARAMS = [
 WidgetMetadata = {
   id: "javranking.cc",
   title: "JavRanking",
-  version: "1.7.3",
+  version: "1.7.4",
   requiredVersion: "0.0.1",
   description:
     "权威榜单 / LTX 最强 AI 破解 / 片库探索题材(≥60部) / 神作 / 女优战力；列表阶段获取高清横图，详情复用图片；磁力在相似作品栏显示 LTX破解 标识，点击转存光鸭；详情点演员可看作品。",
@@ -815,6 +815,27 @@ var SEARCH_INDEX_MEMORY_CACHE = {};
 var SEARCH_INDEX_PENDING_REQUESTS = {};
 var HTTP_REQUEST_TIMEOUT_MS = 8000;
 var INDEX_REQUEST_TIMEOUT_MS = 15000;
+// 全站索引分块中转：search/filter-index.json 已超 Rex 单次响应体上限（实测报「响应体超过上限」），
+// 且 Rex 请求代理不透传 Range 头，客户端分块无效；改由 laotou.ccwu.cc 的 Cloudflare Worker
+// （cf-deploy/_worker.js /jvr-index）按字符切片下发，模块端拼接。直连成功则仍优先直连。
+var INDEX_PROXY_BASE = "https://laotou.ccwu.cc";
+var INDEX_CHUNK_CHARS = 400000;
+// Rex 模块存储上限 1MiB：超限写入即使被 try/catch，运行时持久化阶段仍会判整跑失败
+// （测试站实测报「模块存储超过 1 MiB」），故全站索引（约 5MB）只保留内存缓存、不落盘。
+var STORAGE_MAX_CHARS = 900000;
+
+/** 带大小守卫的存储写入：超过阈值直接跳过并记日志，避免触发运行时存储上限 */
+function storageSetGuarded(key, value) {
+  try {
+    if (typeof value === "string" && value.length > STORAGE_MAX_CHARS) {
+      console.log("[javranking] 跳过超限存储(" + value.length + " chars, 上限 " + STORAGE_MAX_CHARS + "): " + key);
+      return;
+    }
+    Widget.storage.set(key, value);
+  } catch (e) {
+    console.warn("[javranking] 存储写入失败(" + key + "):", e && e.message);
+  }
+}
 var SEARCH_INDEX_TTL_MS = 6 * 60 * 60 * 1000;
 var FILTER_INDEX_CACHE_PREFIX = "jvr_filter_index_v1.";
 var FILTER_INDEX_TTL_MS = 6 * 60 * 60 * 1000;
@@ -1620,6 +1641,130 @@ async function httpGet(url, headers, timeout) {
   return res && res.data;
 }
 
+function isBodyTooLargeError(e) {
+  var m = String((e && e.message) || e || "");
+  return /响应体|超过上限|过大|too large|body.{0,12}(limit|size)/i.test(m);
+}
+
+/** Widget.http 响应头统一小写取值（不同端大小写不一致） */
+function readResponseHeader(res, name) {
+  var hs = (res && res.headers) || {};
+  if (hs[name] != null) return hs[name];
+  var lower = name.toLowerCase();
+  for (var k in hs) {
+    if (String(k).toLowerCase() === lower && hs[k] != null) return hs[k];
+  }
+  return null;
+}
+
+async function proxyIndexRequest(query, timeout) {
+  var url = INDEX_PROXY_BASE + "/jvr-index" + (query || "");
+  var res = await requestWithTimeout(function () {
+    return Widget.http.request({
+      url: url,
+      method: "GET",
+      headers: Object.assign({}, DEFAULT_HEADERS, { Accept: "text/plain, application/json, */*" }),
+      timeout: timeout || INDEX_REQUEST_TIMEOUT_MS,
+    });
+  }, timeout || INDEX_REQUEST_TIMEOUT_MS);
+  var status = Number(res && (res.statusCode != null ? res.statusCode : res.status));
+  if (status >= 400) throw new Error("索引中转 HTTP " + status + ": " + url);
+  return res;
+}
+
+/** 中转端 meta：返回总字节数 + 字符边界对齐的字节切片边界表（Worker 预计算） */
+async function proxyIndexMeta(indexPath) {
+  var res = await proxyIndexRequest("?meta=1&path=" + encodeURIComponent(indexPath));
+  var data = res && res.data;
+  var meta = typeof data === "string" ? JSON.parse(data) : data;
+  if (!meta || !(Number(meta.total) > 0) || !Array.isArray(meta.bounds) || meta.bounds.length < 2) {
+    throw new Error("索引中转 meta 无效: " + indexPath);
+  }
+  return { total: Number(meta.total), bounds: meta.bounds };
+}
+
+/** 按字节区间取一个切片（Worker 端对齐 UTF-8 字符边界后切片，避免截断多字节汉字；
+ *  偶发 503 时自动重试一次） */
+async function proxyIndexChunk(indexPath, start, end) {
+  var query = "?path=" + encodeURIComponent(indexPath) + "&start=" + start + "&end=" + end;
+  var lastErr = null;
+  for (var attempt = 0; attempt < 2; attempt++) {
+    try {
+      var res = await proxyIndexRequest(query);
+      var data = res && res.data;
+      var text = typeof data === "string" ? data : JSON.stringify(data || "");
+      if (text) return text;
+      lastErr = new Error("索引中转切片为空: " + indexPath + "@" + start);
+    } catch (e) {
+      lastErr = e;
+    }
+    if (attempt === 0) await sleep(600);
+  }
+  throw lastErr || new Error("索引中转切片失败: " + indexPath + "@" + start);
+}
+
+function sleep(ms) {
+  return new Promise(function (resolve) {
+    setTimeout(resolve, ms);
+  });
+}
+
+/** 分块下载整份索引：直连整包超限时走 laotou.ccwu.cc 分块中转（按边界表并行拉取） */
+async function httpGetIndexChunked(indexPath) {
+  var meta = await proxyIndexMeta(indexPath);
+  var bounds = meta.bounds;
+  var parts = new Array(bounds.length - 1);
+  var BATCH = 8;
+  var rounds = 0;
+  for (var i = 0; i < bounds.length - 1; i += BATCH) {
+    var idxs = [];
+    for (var k = i; k < Math.min(i + BATCH, bounds.length - 1); k++) idxs.push(k);
+    var results = await Promise.all(
+      idxs.map(function (idx) {
+        return proxyIndexChunk(indexPath, bounds[idx], bounds[idx + 1]);
+      })
+    );
+    for (var j = 0; j < idxs.length; j++) parts[idxs[j]] = results[j];
+    rounds++;
+    if (rounds > 100) throw new Error("索引分块循环异常: " + indexPath);
+  }
+  for (var m = 0; m < parts.length; m++) {
+    if (!parts[m]) throw new Error("索引分块缺失: #" + m + " " + indexPath);
+  }
+  var text = parts.join("");
+  console.log("[javranking] 索引分块下载完成: " + indexPath + " bytes=" + meta.total + " slices=" + (bounds.length - 1));
+  return text;
+}
+
+/** 全站索引统一入口：先直连整包（索引缩小/Rex 放宽上限时零成本），
+ *  失败后走分块中转；已标记超限的索引直接走中转，避免每次白等一次直连失败 */
+async function fetchIndexJson(locale, fileName) {
+  var indexPath = "/" + locale + "/" + fileName;
+  var url = SITE_ORIGIN + indexPath;
+  var flagKey = "jvr_index_too_large_v1." + locale + "." + fileName;
+  var directBlocked = false;
+  try {
+    directBlocked = Widget.storage.get(flagKey) === "1";
+  } catch (e0) {}
+  if (!directBlocked) {
+    try {
+      return await httpGet(url, { Accept: "application/json" }, INDEX_REQUEST_TIMEOUT_MS);
+    } catch (e) {
+      console.warn(
+        "[javranking] 索引直连失败，改走分块中转(" + (isBodyTooLargeError(e) ? "响应体超限" : "其他错误") + "): " + (e && e.message)
+      );
+      if (isBodyTooLargeError(e)) {
+        try {
+          Widget.storage.set(flagKey, "1");
+        } catch (e1) {}
+      }
+    }
+  } else {
+    console.log("[javranking] 索引直连已标记超限，直接走分块中转: " + indexPath);
+  }
+  return await httpGetIndexChunked(indexPath);
+}
+
 function responseToText(data) {
   if (data == null) return "";
   if (typeof data === "string") return data;
@@ -1730,8 +1875,7 @@ async function getSearchIndex(params) {
   if (cached) return normalizeSearchIndex(cached);
   if (SEARCH_INDEX_PENDING_REQUESTS[locale]) return await SEARCH_INDEX_PENDING_REQUESTS[locale];
   var request = (async function () {
-    var url = SITE_ORIGIN + "/" + locale + "/search-index.json";
-    var data = await httpGet(url, { Accept: "application/json" }, INDEX_REQUEST_TIMEOUT_MS);
+    var data = await fetchIndexJson(locale, "search-index.json");
     if (typeof data === "string") {
       try {
         data = JSON.parse(data);
@@ -1744,8 +1888,8 @@ async function getSearchIndex(params) {
     var fetchedAt = Date.now();
     SEARCH_INDEX_MEMORY_CACHE[locale] = { ts: fetchedAt, data: data };
     try {
-      Widget.storage.set(SEARCH_INDEX_CACHE_KEY + "." + locale, JSON.stringify(data));
-      Widget.storage.set(SEARCH_INDEX_TS_KEY + "." + locale, String(fetchedAt));
+      storageSetGuarded(SEARCH_INDEX_CACHE_KEY + "." + locale, JSON.stringify(data));
+      storageSetGuarded(SEARCH_INDEX_TS_KEY + "." + locale, String(fetchedAt));
     } catch (e2) {}
     return data;
   })();
@@ -1759,6 +1903,27 @@ async function getSearchIndex(params) {
 
 function isValidFilterIndex(index) {
   return !!(index && Array.isArray(index.videos) && Array.isArray(index.categories));
+}
+
+/** filter-index schemaVersion 2：视频行是 cols 压缩数组（id/code/title/score/scope/cover/
+ *  date/sub/ltx/cats/actors/dl/uhd），解码回对象格式；cats → categoryIds 供题材过滤 */
+function normalizeFilterIndex(data) {
+  if (!data || typeof data !== "object") return data;
+  if (!Array.isArray(data.videos)) return data;
+  var cols = Array.isArray(data.cols) && data.cols.length ? data.cols : null;
+  var rows = data.videos;
+  if (cols && rows.length && Array.isArray(rows[0])) {
+    data.videos = rows.map(function (row) {
+      var out = normalizeIndexVideoRow(row, cols);
+      if (Array.isArray(out.cats)) {
+        out.categoryIds = out.cats;
+        delete out.cats;
+      }
+      return out;
+    });
+  }
+  if (!Array.isArray(data.categories)) data.categories = [];
+  return data;
 }
 
 function readCachedFilterIndex(params) {
@@ -1789,8 +1954,7 @@ async function getFilterIndex(params) {
   if (cached) return cached;
   if (FILTER_INDEX_PENDING_REQUESTS[locale]) return await FILTER_INDEX_PENDING_REQUESTS[locale];
   var request = (async function () {
-    var url = SITE_ORIGIN + "/" + locale + "/filter-index.json";
-    var data = await httpGet(url, { Accept: "application/json" }, INDEX_REQUEST_TIMEOUT_MS);
+    var data = await fetchIndexJson(locale, "filter-index.json");
     if (typeof data === "string") {
       try {
         data = JSON.parse(data);
@@ -1798,12 +1962,13 @@ async function getFilterIndex(params) {
         throw new Error("filter-index.json 解析失败");
       }
     }
+    data = normalizeFilterIndex(data);
     if (!isValidFilterIndex(data)) throw new Error("filter-index.json 无效");
     var fetchedAt = Date.now();
     FILTER_INDEX_MEMORY_CACHE[locale] = { ts: fetchedAt, data: data };
     try {
-      Widget.storage.set(key, JSON.stringify(data));
-      Widget.storage.set(key + ".ts", String(fetchedAt));
+      storageSetGuarded(key, JSON.stringify(data));
+      storageSetGuarded(key + ".ts", String(fetchedAt));
     } catch (e2) {
       // 索引较大；持久缓存写入失败仍保留当前运行时的内存缓存。
       console.warn("[javranking] 题材索引缓存写入失败:", e2 && e2.message);
