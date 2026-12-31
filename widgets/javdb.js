@@ -3436,7 +3436,9 @@ function writeStore(key, value) {
   jdSharedCacheSet(key, value);
   try {
     Widget.storage.set(key, value);
-  } catch (e) {}
+  } catch (e) {
+    console.error("[javdb/storage] 同步写入失败: " + key, (e && e.message) || e);
+  }
 }
 
 async function writeStoreAsync(key, value) {
@@ -3444,7 +3446,124 @@ async function writeStoreAsync(key, value) {
   try {
     var ret = Widget.storage.set(key, value);
     if (isPromiseLike(ret)) await ret;
+    return true;
+  } catch (e) {
+    // 不再静默：模块存储总量约 1MiB，写满后整跑写入会被运行时丢弃，必须留下线索
+    console.error("[javdb/storage] 写入失败: " + key, (e && e.message) || e);
+    return false;
+  }
+}
+
+/* ===== 存储体检：模块存储约 1MiB 上限，过期/超量数据只增不删会写满，
+ * 导致新写入（尤其磁力缓存）在持久化阶段被整批丢弃 → 转存时"找不到磁力缓存"。 ===== */
+var ANON_CACHE_MAX_ENTRIES = 12;
+var ANON_CACHE_MAX_CHARS = 600000;
+var ANON_CACHE_SINGLE_MAX_CHARS = 150000;
+var MAGNET_STORE_MAX_ENTRIES = 60;
+var JD_ANON_CACHE_PREFIX = "javdb.cache.anon.";
+var JD_HOUSEKEEP_AT = 0;
+
+async function removeStoreKey(key) {
+  try {
+    if (Widget.storage && typeof Widget.storage.remove === "function") {
+      var ret = Widget.storage.remove(key);
+      if (isPromiseLike(ret)) await ret;
+      return true;
+    }
   } catch (e) {}
+  return false;
+}
+
+async function jdStorageKeys() {
+  try {
+    if (Widget.storage && typeof Widget.storage.keys === "function") {
+      var keys = Widget.storage.keys();
+      if (isPromiseLike(keys)) keys = await keys;
+      if (Array.isArray(keys)) return keys;
+    }
+  } catch (e) {}
+  return null;
+}
+
+/** 清理过期匿名缓存 + 按容量裁剪（保留最新 12 条且总量 ≤ 600KB） */
+async function housekeepAnonCache(keys) {
+  var boxes = [];
+  for (var i = 0; i < keys.length && i < 80; i++) {
+    try {
+      var raw = await readStorageRawAsync(keys[i]);
+      if (!raw) {
+        await removeStoreKey(keys[i]);
+        continue;
+      }
+      var box = typeof raw === "string" ? JSON.parse(raw) : raw;
+      if (!box || !box.t) {
+        await removeStoreKey(keys[i]);
+        continue;
+      }
+      if (Date.now() - Number(box.t) > ANON_CACHE_TTL_MS) {
+        await removeStoreKey(keys[i]);
+        continue;
+      }
+      boxes.push({
+        key: keys[i],
+        t: Number(box.t),
+        n: String(typeof raw === "string" ? raw : JSON.stringify(raw)).length,
+      });
+    } catch (e) {
+      await removeStoreKey(keys[i]);
+    }
+  }
+  boxes.sort(function (a, b) { return b.t - a.t; });
+  var kept = 0;
+  var total = 0;
+  for (var j = 0; j < boxes.length; j++) {
+    if (kept < ANON_CACHE_MAX_ENTRIES && total + boxes[j].n <= ANON_CACHE_MAX_CHARS) {
+      kept++;
+      total += boxes[j].n;
+    } else {
+      await removeStoreKey(boxes[j].key);
+    }
+  }
+}
+
+/** 磁力条目按 savedAt 只保留最新 60 条 */
+async function housekeepMagnetStore(keys) {
+  if (keys.length <= MAGNET_STORE_MAX_ENTRIES) return;
+  var boxes = [];
+  for (var i = 0; i < keys.length; i++) {
+    var savedAt = 0;
+    try {
+      var raw = await readStorageRawAsync(keys[i]);
+      var entry = typeof raw === "string" ? JSON.parse(raw) : raw;
+      savedAt = Number(entry && entry.savedAt) || 0;
+    } catch (e) {}
+    boxes.push({ key: keys[i], t: savedAt });
+  }
+  boxes.sort(function (a, b) { return b.t - a.t; });
+  for (var j = MAGNET_STORE_MAX_ENTRIES; j < boxes.length; j++) {
+    await removeStoreKey(boxes[j].key);
+  }
+}
+
+/** 存储体检入口：每次运行时首次写缓存前执行一次（60 秒节流） */
+async function housekeepStorage() {
+  var now = Date.now();
+  if (now - JD_HOUSEKEEP_AT < 60000) return;
+  JD_HOUSEKEEP_AT = now;
+  try {
+    var keys = await jdStorageKeys();
+    if (!keys || !keys.length) return;
+    var anonKeys = [];
+    var magnetKeys = [];
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i].indexOf(JD_ANON_CACHE_PREFIX) === 0) anonKeys.push(keys[i]);
+      else if (keys[i].indexOf(MAGNET_STORE_PREFIX) === 0) magnetKeys.push(keys[i]);
+    }
+    if (anonKeys.length) await housekeepAnonCache(anonKeys);
+    if (magnetKeys.length) await housekeepMagnetStore(magnetKeys);
+  } catch (e) {
+    console.error("[javdb/storage] 存储体检失败", (e && e.message) || e);
+  }
 }
 
 function globalParamStorageKeys(name) {
@@ -5217,7 +5336,11 @@ async function readAnonCache(key) {
 }
 async function writeAnonCache(key, payload) {
   try {
-    await writeStoreAsync(key, JSON.stringify({ t: Date.now(), payload: payload }));
+    await housekeepStorage();
+    var raw = JSON.stringify({ t: Date.now(), payload: payload });
+    // 单条过大不落盘：模块存储约 1MiB，大响应会挤爆额度
+    if (raw.length > ANON_CACHE_SINGLE_MAX_CHARS) return;
+    await writeStoreAsync(key, raw);
   } catch (e) {}
 }
 
@@ -5728,7 +5851,7 @@ async function loginWithPassword(params) {
  */
 async function checkLoginStatus(params) {
   params = await ensureGlobalParams(params || {});
-  var VERSION_TAG = "模块版本 5.2.8";
+  var VERSION_TAG = "模块版本 5.2.9";
   var token = String(
     (await resolveGlobalParamAsync("apiToken", params, LOGIN_TOKEN_ALIASES)) || ""
   ).trim();
@@ -6478,6 +6601,20 @@ var GUANGYA_UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1";
 var MAGNET_LINK_PREFIX = "gy:";
 var MAGNET_STORE_PREFIX = "javdb.magnet.v1.";
+/** 磁力条目内存兜底：存储写满被丢弃时，同会话内点击转存仍可命中 */
+var JD_MAGNET_MEM_CACHE = {};
+
+function jdMagnetMemRemember(hash, entry) {
+  if (!hash || !entry) return;
+  JD_MAGNET_MEM_CACHE[hash] = entry;
+  var keys = Object.keys(JD_MAGNET_MEM_CACHE);
+  if (keys.length > 200) {
+    keys.sort(function (a, b) {
+      return Number(JD_MAGNET_MEM_CACHE[a].savedAt || 0) - Number(JD_MAGNET_MEM_CACHE[b].savedAt || 0);
+    });
+    for (var i = 0; i < keys.length - 200; i++) delete JD_MAGNET_MEM_CACHE[keys[i]];
+  }
+}
 var GUANGYA_ACCESS_STORE = "javdb.guangya.access.v1";
 var GUANGYA_DID_STORE = "javdb.guangya.did.v1";
 var _gyTokenRefreshInflight = null;
@@ -6580,18 +6717,25 @@ function magnetStoreKey(hash) {
 async function cacheMagnetEntry(hash, data) {
   hash = String(hash || "").trim().toLowerCase();
   if (!hash) return;
+  var entry = Object.assign({ savedAt: Date.now() }, data || {});
+  jdMagnetMemRemember(hash, entry);
   try {
-    await writeStoreAsync(magnetStoreKey(hash), JSON.stringify(Object.assign({ savedAt: Date.now() }, data || {})));
+    await housekeepStorage();
+    await writeStoreAsync(magnetStoreKey(hash), JSON.stringify(entry));
   } catch (e) {}
 }
 
 async function loadMagnetEntry(hash) {
   hash = String(hash || "").trim().toLowerCase();
   if (!hash) return null;
+  var mem = JD_MAGNET_MEM_CACHE[hash];
+  if (mem && mem.magnet) return mem;
   try {
     var raw = await readStorageRawAsync(magnetStoreKey(hash));
     if (!raw) return null;
-    return typeof raw === "string" ? JSON.parse(raw) : raw;
+    var entry = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (entry && entry.magnet) jdMagnetMemRemember(hash, entry);
+    return entry;
   } catch (e) {
     return null;
   }
@@ -8014,7 +8158,9 @@ async function handleGuangyaMagnetSave(hash, params) {
       id: hash,
       type: "url",
       title: "转存失败",
-      description: "找不到磁力缓存，请返回影片详情页重新加载后再试",
+      description:
+        "找不到磁力缓存（" + hash.slice(0, 8) + "…）。本地缓存可能因存储写入超限被丢弃，" +
+        "请返回影片详情页重新加载后再试（已自动清理存储空间）",
       link: link,
     };
   }
