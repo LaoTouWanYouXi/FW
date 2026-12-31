@@ -1,4 +1,4 @@
-// GetAV 影片库 - Rex 模块
+﻿// GetAV 影片库 - Rex 模块
 // 数据源: https://getav.co （按站点左侧导航分类）
 // 说明: 站点播放地址由服务端签名保护，模块详情页提供影片资料，
 //       并尝试通过 client-state -> stream 接口取流（失败则忽略）。
@@ -7,7 +7,7 @@
 var WidgetMetadata = {
   id: 'com.laotou.getav',
   title: 'GetAV 影片库',
-  version: '1.8.2',
+  version: '1.9.1',
   requiredVersion: '0.1.0',
   description: 'GetAV(getav.co) 影片库：热门/最新/无码/字幕/4K/搜索；演员/题材/片商/系列/番号/导演为枚举选择直出作品列表；磁力转存光鸭云盘（token 与 javdb 共用缓存）',
   author: 'LaoTouWanYouXi',
@@ -15,12 +15,21 @@ var WidgetMetadata = {
   iconUrl: 'https://getav.co/brand/logo.png',
   globalParams: [
     { name: 'email', title: '登录邮箱', type: 'input' },
-    { name: 'password', title: '登录密码', type: 'input' }
+    { name: 'password', title: '登录密码', type: 'input' },
+    {
+      name: 'authCookie',
+      title: 'Cookie 回填（推荐）',
+      type: 'input',
+      value: '',
+      description: '站点登录接口被 Cloudflare 人机质询拦截，账密直登可能失败；推荐先用「网页登录」在浏览器完成登录，再从浏览器复制 Cookie 粘贴至此（电脑端: F12 → Network → 任一 getav.co 请求 → 复制 Cookie 请求头整段值）'
+    }
     // 光鸭 token / 目录 ID 不做输入参数：与 javdb 模块相同，从 sharedCache('shared.params')
     // 命名空间自动发现（javdb 转存时会把 guangya_token / guangya_parent_id 写入该共享缓存）
   ],
   globalActions: [
     { id: 'login', title: '账号登录', functionName: 'loginAccount' },
+    { id: 'webLogin', title: '网页登录', functionName: 'openWebLogin' },
+    { id: 'checkLogin', title: '检查登录状态', functionName: 'checkLoginStatus' },
     { id: 'logout', title: '退出登录', functionName: 'logoutAccount' }
   ],
   modules: [
@@ -158,18 +167,53 @@ function isCloudflareChallenge(html) {
       html.indexOf('Just a moment') >= 0 || html.indexOf('cf-browser-verification') >= 0);
 }
 
-async function fetchPage(url) {
+// 登录凭据解析: 全局参数 authCookie（Cookie 回填，推荐） > storage 缓存 > API 登录产物
+function resolveAuthCookie(params) {
+  var v = String((params && params.authCookie) || '').trim();
+  if (!v) {
+    try {
+      var gp = Widget.globalParams;
+      if (gp && typeof gp === 'object') v = String(gp.authCookie || '').trim();
+    } catch (e) {}
+  }
+  if (!v) {
+    try {
+      var c = Widget.storage.get('getavAuthCookie');
+      v = String((c && c.value) || '').trim();
+    } catch (e) {}
+  }
+  return v;
+}
+
+// 全局参数缓存（各入口 params 内已合并 globalParams，随手写入 storage 供 fetchPage 使用）
+function cacheAuthParams(params) {
+  try {
+    var v = String((params && params.authCookie) || '').trim();
+    if (v) Widget.storage.set('getavAuthCookie', { value: v });
+  } catch (e) {}
+}
+
+// opts.auth: true 时才附带登录凭据（详情页记录观看历史等登录态请求）；
+// 公开列表/搜索/播放源解析保持匿名，避免浏览行为关联到账号（用户要求）
+async function fetchPage(url, opts) {
   // 站点 Cloudflare 会拦脚本类 UA（curl 等直接 403），必须显式带浏览器 UA
   var headers = {
     'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
     'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     'Accept-Language': 'zh-CN,zh;q=0.9'
   };
-  // 已登录时附带会话凭据（Cookie 或 Bearer Token）
-  var session = Widget.storage.get('getavSession');
-  if (session && session.value) {
-    if (session.type === 'bearer') headers.Authorization = 'Bearer ' + session.value;
-    else headers.Cookie = session.value;
+  // 已登录时附带会话凭据: Cookie 回填（含浏览器会话 Cookie，可过 CF）或 API 登录产物
+  if (opts && opts.auth) {
+    var authCookie = resolveAuthCookie();
+    if (authCookie) {
+      headers.Cookie = authCookie;
+    } else {
+      var session = Widget.storage.get('getavSession');
+      if (session && session.value) {
+        if (session.type === 'bearer') headers.Authorization = 'Bearer ' + session.value;
+        else headers.Cookie = session.value;
+      }
+    }
   }
   var r;
   try {
@@ -390,11 +434,38 @@ function extractPreviewVideoUrl(html) {
   return BASE + path;
 }
 
+// flight 载荷中的站点封面（localImg）：/images/cover/<番号>_<hash>.jpg
+// SSR 只为前几张卡片渲染 <img>，其余卡片的封面 hash 只存在于 flight 载荷；
+// CDN 已验证可直连（thumb avif ~100ms，full jpg ~1s）
+function extractFlightCoverMap(rawHtml) {
+  var map = {};
+  var re = /\/images\/cover\/([A-Za-z0-9\-]+_[0-9a-f]{8,16})\.(?:jpg|png|webp)/g;
+  var raw = String(rawHtml || '');
+  var m;
+  while ((m = re.exec(raw)) !== null) {
+    var key = m[1];
+    var us = key.indexOf('_');
+    if (us <= 0) continue;
+    var code = key.slice(0, us).toUpperCase();
+    var url = 'https://static.worldstatic.com/images/cover/thumb/' + key + '_thumb.avif?v=' + key.slice(us + 1);
+    if (!map[code]) map[code] = url;
+    // extractStandardCode 会去掉编号前导零（JQJ-016 -> JQJ-16），补一个归一化键
+    var parts = code.split('-');
+    if (parts.length === 2 && /^\d+$/.test(parts[1])) {
+      var norm = parts[0] + '-' + String(parseInt(parts[1], 10));
+      if (!map[norm]) map[norm] = url;
+    }
+  }
+  return map;
+}
+
 // 解析影片卡片网格（列表页 / 搜索页 / 演员作品页通用）
 // 结构: .site-catalog-grid .group > a(封面+img[alt]+角标+时长) + a > .site-card-copy > h3.site-card-title
-function parseVideoCards($) {
+function parseVideoCards($, rawHtml) {
   var items = [];
   var seen = {};
+  // 站点 flight 封面映射（番号 → thumb avif 直链），补齐无 SSR img 的卡片
+  var flightCovers = extractFlightCoverMap(rawHtml);
   $('div.site-card-copy').each(function () {
     var copy = $(this);
     // 兼容两种结构: 列表页 copy 外层是链接; 搜索页链接在 copy 内部
@@ -429,8 +500,10 @@ function parseVideoCards($) {
       var cm = /\/cover\/thumb\/([A-Z0-9]{2,10}-\d{1,8}[A-Z]?)[_.]/i.exec(coverUrl);
       if (cm) code = cm[1].toUpperCase();
     }
-    var finalCover = buildListCoverUrl(code, coverUrl);
-    var finalRatio = buildListCoverRatio(code, coverUrl);
+    // 封面优先级: DMM/MGStage 白名单竖图 > flight 载荷站点缩略图 > SSR img
+    var dmmCover = buildListCoverUrl(code, '');
+    var finalCover = dmmCover || flightCovers[code] || (coverUrl || '').trim() || undefined;
+    var finalRatio = dmmCover ? 0.71 : 1.7778;
 
     // 角标（无码 | 字幕 | 4K 等）
     var badges = [];
@@ -470,6 +543,7 @@ function parseVideoCards($) {
 
 async function loadList(params) {
   cacheGuangyaParamsFromList(params);
+  cacheAuthParams(params);
   var page = Number(params.page) || 1;
   var path = params.path || '/zh/hot';
   var url = buildUrl(path, page);
@@ -478,7 +552,7 @@ async function loadList(params) {
   var html = await fetchPage(url);
   var $ = Widget.html.load(html);
 
-  var items = parseVideoCards($);
+  var items = parseVideoCards($, html);
   if (items.length > 0) return items;
 
   if (page > 1) return [];
@@ -487,6 +561,7 @@ async function loadList(params) {
 
 async function search(params) {
   cacheGuangyaParamsFromList(params);
+  cacheAuthParams(params);
   var keyword = String(params.keyword || '').trim();
   if (!keyword) return [];
   var page = Number(params.page) || 1;
@@ -495,12 +570,13 @@ async function search(params) {
 
   var html = await fetchPage(url);
   var $ = Widget.html.load(html);
-  return parseVideoCards($);
+  return parseVideoCards($, html);
 }
 
 // javdb 片商式目录入口: 枚举选择 + 作品列表直出（演员/题材/片商/系列/番号/导演共用）
 async function loadCatalogWorks(params) {
   cacheGuangyaParamsFromList(params);
+  cacheAuthParams(params);
   var kind = String(params.kind || '').trim();
   var slug = String(params.target || '').trim();
   if (!kind || !slug) return [];
@@ -510,7 +586,7 @@ async function loadCatalogWorks(params) {
 
   var html = await fetchPage(url);
   var $ = Widget.html.load(html);
-  return parseVideoCards($);
+  return parseVideoCards($, html);
 }
 
 // 详情: 影片页返回完整资料；演员/片商/系列/题材/番号/导演页返回作品列表
@@ -523,7 +599,8 @@ async function loadDetail(link) {
   if (!link || String(link).indexOf('/zh/') !== 0) {
     throw new Error('无法识别的详情链接: ' + link);
   }
-  var html = await fetchPage(BASE + String(link).split('?')[0]);
+  // 详情页带登录凭据：站点按会话记录观看历史（用户要求；匿名浏览不受影响）
+  var html = await fetchPage(BASE + String(link).split('?')[0], { auth: true });
   var $ = Widget.html.load(html);
 
   var vm = /\/zh\/videos\/([a-z0-9\-]+)/i.exec(link);
@@ -536,7 +613,7 @@ async function loadDetail(link) {
   // 资料页（演员/片商/系列/题材/番号/导演）→ 作品列表
   var h1 = ($('h1').first().text() || '').replace(/\s+/g, ' ').trim()
     .replace(/\s*(女优|女優|片商|导演|導演|系列|番号|题材|題材)\s*$/, '');
-  var works = parseVideoCards($);
+  var works = parseVideoCards($, html);
   if (!h1 && works.length === 0) {
     throw new Error('无法解析该页面: ' + link);
   }
@@ -829,20 +906,22 @@ async function tryGetVideoUrl(code) {
   }
 }
 
-// 播放版本标识：raw -> 原版，uc-u -> 无码
+// 播放版本标识：raw -> 原版，uc-u -> 无码，ltx -> 破解
 function versionLabel(type) {
   var res = /(\d{3,4})p/i.exec(type);
-  var prefix = String(type).indexOf('raw') >= 0 ? '原版' : (String(type).indexOf('uc') >= 0 ? '无码' : type);
+  var prefix = String(type).indexOf('raw') >= 0 ? '原版'
+    : (String(type).indexOf('ltx') >= 0 ? '破解'
+      : (String(type).indexOf('uc') >= 0 ? '无码' : type));
   return prefix + (res ? ' ' + res[1].toUpperCase() + 'P' : '');
 }
 
-// 播放源排序：无码版优先级最高，其次画质降序，过滤 720 以下（480P/240P 不提供）
+// 播放源排序：无码/破解版优先级最高，其次画质降序，过滤 720 以下（480P/240P 不提供）
 function playableSources(sources) {
   return (sources || []).filter(function (s) {
     return /(?:720|1080)p/i.test(s.type);
   }).sort(function (a, b) {
-    var ua = a.type.indexOf('uc') >= 0 ? 0 : 1;
-    var ub = b.type.indexOf('uc') >= 0 ? 0 : 1;
+    var ua = /(uc|ltx)/i.test(a.type) ? 0 : 1;
+    var ub = /(uc|ltx)/i.test(b.type) ? 0 : 1;
     if (ua !== ub) return ua - ub;
     var ra = parseInt((/(\d{3,4})p/i.exec(a.type) || [0, 0])[1], 10);
     var rb = parseInt((/(\d{3,4})p/i.exec(b.type) || [0, 0])[1], 10);
@@ -873,6 +952,7 @@ function buildExternalSubtitles(subs) {
 // 对齐 manko 聚合写法：每条线路 description 必填字符串，详情不赋 videoUrl，
 // App 由此调本入口列出多线路并默认播第一条（无码 1080P）
 async function loadResource(context) {
+  cacheAuthParams(context);
   var link = String((context && context.link) || '').split('?')[0];
   if (!link || link.indexOf('/zh/videos/') !== 0) {
     throw new Error('无法识别的详情链接: ' + link);
@@ -881,12 +961,19 @@ async function loadResource(context) {
   var sources = playableSources(extractVideoSources(html));
   if (!sources.length) return [];
   var extSubs = buildExternalSubtitles(extractSubtitles(html)) || undefined;
+  // 浏览器实测 HLS 全链路正常（清单 122ms / 分片 ~2MB/s），App 端卡顿多为播放器
+  // 请求头差异（无 UA/Referer 被限速），给每条线路附带站点同款请求头
+  var lineHeaders = {
+    'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+    'Referer': 'https://getav.co/'
+  };
   var lines = sources.map(function (s, i) {
     return {
       name: versionLabel(s.type),
       description: (i === 0 ? '默认 · 推荐' : '线路 ' + (i + 1)),
       url: s.url,
       playerType: 'system',
+      customHeaders: lineHeaders,
       externalSubtitles: extSubs
     };
   });
@@ -895,10 +982,12 @@ async function loadResource(context) {
 }
 
 // ---------- 账号登录（模块设置页操作） ----------
-// 说明: getav 的登录接口 POST /api/auth/login 只接受 Origin 为站点自身的
-// 请求（外部网页会被 403 拒绝），但原生 HTTP 请求可自定义 Origin 头通过
-// 校验，因此模块可以像 javdb 助手页方案一样直接登录，无需部署中转页。
-// 站点登录表单的 Turnstile 人机验证仅在浏览器表单层面，接口探测未强制。
+// 说明: getav 的登录接口 POST /api/auth/login 已被 Cloudflare managed challenge
+// 拦截（非浏览器客户端一律 403 质询页），浏览器内同接口正常（401 邮箱或密码错误）。
+// 因此模块内账密直登仅在网络环境未被质询时可用；推荐流程:
+//   1.「网页登录」在 App 浏览器完成登录（Turnstile/CF 原生通过）
+//   2. 从浏览器复制 Cookie 填入全局参数「Cookie 回填」（模块所有请求自动附带）
+// 登录状态检查用 GET /api/auth/me（浏览器实测: 未登录 401 {"error":"未登录"}）。
 
 function findHeader(headers, name) {
   if (!headers) return null;
@@ -907,6 +996,47 @@ function findHeader(headers, name) {
     if (String(k).toLowerCase() === lower) return headers[k];
   }
   return null;
+}
+
+// 网页登录: 直接打开站点登录页（Turnstile/CF 在真实浏览器内原生通过）
+async function openWebLogin(params) {
+  try {
+    await Widget.openWebView({ url: BASE + '/zh/login', title: 'GetAV 登录' });
+    return { message: '登录完成后：电脑端在浏览器 F12 → Network → 任一 getav.co 请求，复制 Cookie 请求头整段值，填入全局参数「Cookie 回填」并点「检查登录状态」验证。', refresh: true };
+  } catch (err) {
+    return { message: '打开网页失败（需引擎支持 openWebView）: ' + String((err && err.message) || err) };
+  }
+}
+
+// 检查登录状态: GET /api/auth/me
+async function checkLoginStatus(params) {
+  var headers = {
+    'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+    'Accept': 'application/json',
+    'Referer': BASE + '/zh'
+  };
+  var authCookie = resolveAuthCookie(params);
+  if (authCookie) {
+    headers.Cookie = authCookie;
+  } else {
+    var session = Widget.storage.get('getavSession');
+    if (session && session.value) {
+      if (session.type === 'bearer') headers.Authorization = 'Bearer ' + session.value;
+      else headers.Cookie = session.value;
+    }
+  }
+  var r;
+  try {
+    r = await Widget.http.get(BASE + '/api/auth/me', { headers: headers });
+  } catch (e) {
+    return { message: '检查失败（可能被 Cloudflare 质询拦截）: ' + String((e && e.message) || e) };
+  }
+  var body = r.data || {};
+  if (body.success !== false) {
+    var who = (body.data && (body.data.email || body.data.name || body.data.username)) || '已登录';
+    return { message: '登录状态有效（' + who + '）' };
+  }
+  return { message: '未登录或凭据已失效（' + (body.error || r.status) + '）。请用「网页登录」+ Cookie 回填。' };
 }
 
 async function loginAccount(params) {
@@ -926,6 +1056,7 @@ async function loginAccount(params) {
           'Origin': 'https://getav.co',
           'Referer': BASE + '/zh/login',
           'Accept': 'application/json',
+          'Cookie': resolveAuthCookie(params),
           'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
         }
       });
@@ -935,7 +1066,7 @@ async function loginAccount(params) {
       return { message: '登录失败：邮箱或密码错误' };
     }
     if (msg.indexOf('403') >= 0) {
-      return { message: '登录失败：请求来源校验未通过（站点可能已调整防护）' };
+      return { message: '登录失败：该网络环境已被 Cloudflare 人机质询拦截。请改用「网页登录」+「Cookie 回填」' };
     }
     if (msg.indexOf('429') >= 0) {
       return { message: '登录失败：请求过于频繁，请稍后再试' };
@@ -968,7 +1099,8 @@ async function loginAccount(params) {
 
 function logoutAccount() {
   Widget.storage.remove('getavSession');
-  return { message: '已退出登录并清除会话', refresh: true };
+  Widget.storage.remove('getavAuthCookie');
+  return { message: '已退出登录并清除会话（若全局参数「Cookie 回填」仍有值会重新生效，请一并清空）', refresh: true };
 }
 
 // ========================= 光鸭云盘磁力转存（移植自 javdb 模块） =========================
